@@ -243,6 +243,12 @@ class App {
   bool isQuietAt(int minute) const;
 
  private:
+  // Timestamps reach the App from several places (the main loop, socket and
+  // worker callbacks) and can arrive slightly out of order. Every entry point
+  // clamps through here so elapsed-time checks never see time run backwards.
+  uint32_t mono(uint32_t now);
+  uint32_t clockMs_ = 0;
+  bool clockSet_ = false;
   void go(Screen s, uint32_t now);
   void emit(EffectType t, uint8_t arg = 0, const std::string& a = std::string(),
             const std::string& b = std::string());

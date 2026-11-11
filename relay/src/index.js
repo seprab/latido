@@ -9,18 +9,19 @@
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
 //   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
 //   GET|POST /bond, POST /bond/reroll, POST /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
-import { isValidId, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
+import { chatText, isValidId, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
 import { adpcmDecode, adpcmInfo, pcmToWav } from "./adpcm.js";
 import { PHONE_PAGE } from "./generated/phone_page.js";
 
 const MAX_NOTE_MS = 60000;
 const MAX_ASK_MS = 15000;
 const MODELS = {
-  stt: "@cf/openai/whisper",
-  chat: "@cf/meta/llama-3.1-8b-instruct",
+  stt: "@cf/openai/whisper-large-v3-turbo",  // punctuates, and can be told the language
+  chat: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",  // 3.1-8b was retired 2026-05-30
   guard: "@cf/meta/llama-guard-3-8b",
-  tts: "@cf/myshell-ai/melotts",
+  tts: "@cf/deepgram/aura-2-es",  // native Spanish voice; returns MP3, which the device plays directly
 };
+const VOICE = "celeste";  // Colombian accent. Others: estrella, diana, carina, selena, sirio, alvaro, javier
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -59,13 +60,21 @@ async function toBytes(r) {
   if (r instanceof Uint8Array) return r;
   if (r instanceof ArrayBuffer) return new Uint8Array(r);
   if (r instanceof ReadableStream) return new Uint8Array(await new Response(r).arrayBuffer());
+  if (r instanceof Response) {
+    if (!r.ok) throw new Error(`tts ${r.status}`);
+    return new Uint8Array(await r.arrayBuffer());
+  }
   if (r && typeof r.audio === "string") return Uint8Array.from(atob(r.audio), (c) => c.charCodeAt(0));
   throw new Error("unexpected audio output");
 }
 
 function aiDeps(env) {
   return {
-    transcribe: async (wav) => (await env.AI.run(MODELS.stt, { audio: [...wav] })).text || "",
+    transcribe: async (wav) => {
+      let bin = "";
+      for (let i = 0; i < wav.length; i += 0x8000) bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
+      return (await env.AI.run(MODELS.stt, { audio: btoa(bin), language: "es" })).text || "";
+    },
     chat: async (system, question) => {
       if (env.ANTHROPIC_API_KEY) {
         const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -90,14 +99,15 @@ function aiDeps(env) {
         messages: [{ role: "system", content: system }, { role: "user", content: question }],
         max_tokens: 300,
       });
-      return r.response || "";
+      return chatText(r);
     },
     guard: async (question, answer) => {
       const messages = [{ role: "user", content: question }];
       if (answer !== undefined) messages.push({ role: "assistant", content: answer });
       return parseGuard(await env.AI.run(MODELS.guard, { messages }));
     },
-    speak: async (text) => toBytes(await env.AI.run(MODELS.tts, { prompt: text, lang: "es" })),
+    speak: async (text) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "mp3" })),
+    log: (m) => console.log(m),
   };
 }
 
@@ -171,6 +181,7 @@ export class Pair {
         }
         this.ctx.acceptWebSocket(server, [role]);
         if (role !== "phone") await this.core.connect(role);  // the phone app only uses its socket for calls
+        else await this.core.endpointClosed("phone");
         const proto = (request.headers.get("sec-websocket-protocol") || "").startsWith("latido");
         return new Response(null, { status: 101, webSocket: client, headers: proto ? { "Sec-WebSocket-Protocol": "latido" } : {} });
       }
@@ -198,7 +209,16 @@ export class Pair {
   async webSocketMessage(ws, message) {
     const [role] = this.ctx.getTags(ws);
     if (typeof message === "string") await this.core.receive(role, message);
-    else await this.core.receiveAudio(role, new Uint8Array(message));  // live call audio
+    else {  // live call audio
+      const t0 = Date.now();
+      const r = await this.core.receiveAudio(role, new Uint8Array(message));
+      const st = (this.audioStats ||= { n: 0, busy: 0, first: t0, errors: 0 });
+      st.n++; st.busy += Date.now() - t0; if (r && r.error) st.errors++;
+      if (st.n === 50) {
+        console.log(`call audio from ${role}: 50 chunks in ${t0 - st.first} ms, ${(st.busy / 50).toFixed(1)} ms each, ${st.errors} rejected`);
+        this.audioStats = null;
+      }
+    }
   }
   async webSocketClose(ws, code, reason) {
     await this.closed(ws);

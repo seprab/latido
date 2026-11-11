@@ -248,6 +248,19 @@ void test_voice_polish_brings_quiet_speech_up_without_clipping() {
   TEST_ASSERT_TRUE(peakL <= 32767 * 95 / 100 + 1);  // soft limiter ceiling
 }
 
+void test_speaker_preset_drops_what_the_speaker_cannot_play() {
+  std::vector<int16_t> pcm(16000);
+  for (size_t i = 0; i < pcm.size(); ++i)
+    pcm[i] = static_cast<int16_t>(4000 * std::sin(2 * M_PI * 130 * i / kVoiceRate) + 4000 * std::sin(2 * M_PI * 1500 * i / kVoiceRate));
+  double before = toneLevel(pcm, 1500, 1600) / toneLevel(pcm, 130, 1600);
+  voicePolish(pcm.data(), pcm.size(), kVoiceRate, speakerVoiceFx());
+  double after = toneLevel(pcm, 1500, 1600) / toneLevel(pcm, 130, 1600);
+  TEST_ASSERT_TRUE(20 * std::log10(after / before) > 10.0);  // a voice's 130 Hz fundamental vs speech band
+  int peak = 0;
+  for (auto v : pcm) peak = std::max(peak, std::abs(static_cast<int>(v)));
+  TEST_ASSERT_TRUE(peak <= 32767 * 95 / 100 + 1);
+}
+
 void test_voice_polish_handles_silence_and_empty() {
   std::vector<int16_t> zeros(4000, 0);
   voicePolish(zeros.data(), zeros.size(), kVoiceRate);
@@ -1029,6 +1042,27 @@ void test_time_zone_matches_libc() {
   tzset();
 }
 
+// On the device a socket frame is stamped with a fresh millis(), then the main
+// loop ticks with the timestamp it took a moment earlier. Time must not run
+// backwards: the ring used to expire on the spot as a missed call.
+void test_calls_survive_out_of_order_timestamps() {
+  App callee = makeApp(47);
+  callee.tick(5000, 12 * 60, -1);
+  callee.onFrame(callFrame("c7", "ring"), 5003);
+  callee.tick(5002, 12 * 60, -1);
+  TEST_ASSERT_TRUE(callee.view().screen == Screen::Ringing);
+
+  App caller = makeApp(48);
+  caller.tick(7000, 12 * 60, -1);
+  caller.onButton(Btn::B, 7000);
+  std::string id = caller.view().callId;
+  caller.onFrame(callFrame(id, "accept"), 7010);
+  caller.tick(7008, 12 * 60, -1);
+  TEST_ASSERT_TRUE(caller.view().screen == Screen::InCall);
+  caller.tick(8000, 12 * 60, -1);
+  TEST_ASSERT_TRUE(caller.view().screen == Screen::InCall);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_json_parses_basic_types);
@@ -1043,6 +1077,7 @@ int main(int, char**) {
   RUN_TEST(test_voice_polish_cuts_rumble_and_lifts_presence);
   RUN_TEST(test_voice_polish_brings_quiet_speech_up_without_clipping);
   RUN_TEST(test_voice_polish_handles_silence_and_empty);
+  RUN_TEST(test_speaker_preset_drops_what_the_speaker_cannot_play);
   RUN_TEST(test_display_sleeps_after_idle_and_first_touch_only_wakes);
   RUN_TEST(test_button_while_asleep_only_wakes);
   RUN_TEST(test_message_wakes_display_but_not_at_bedtime);
@@ -1050,6 +1085,7 @@ int main(int, char**) {
   RUN_TEST(test_sleep_returns_to_home_and_can_be_disabled);
   RUN_TEST(test_time_zone_fixed_offset_and_dst_edges);
   RUN_TEST(test_time_zone_matches_libc);
+  RUN_TEST(test_calls_survive_out_of_order_timestamps);
   RUN_TEST(test_keyboard_types_shifts_and_deletes);
   RUN_TEST(test_version_compare);
   RUN_TEST(test_fold_and_wrap);

@@ -751,9 +751,22 @@ const SPOKEN = {
 };
 
 // Llama Guard on Workers AI may answer with an object or a plain "safe"/"unsafe" string.
+// Workers AI text models have answered in two shapes over time:
+// { response: "..." } and the OpenAI-style { choices: [{ message: { content } }] }.
+function chatText(result) {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  if (typeof result.response === "string") return result.response;
+  const c = Array.isArray(result.choices) && result.choices[0];
+  if (c && c.message && typeof c.message.content === "string") return c.message.content;
+  if (c && typeof c.text === "string") return c.text;
+  return "";
+}
+
 function parseGuard(result) {
-  const r = result && typeof result === "object" && "response" in result ? result.response : result;
+  let r = result && typeof result === "object" && "response" in result ? result.response : result;
   if (r && typeof r === "object" && typeof r.safe === "boolean") return { safe: r.safe };
+  if (r && typeof r === "object" && Array.isArray(r.choices)) r = chatText(r);
   if (typeof r === "string") {
     const t = r.trim().toLowerCase();
     if (t.startsWith("unsafe")) return { safe: false };
@@ -783,6 +796,9 @@ function cleanForSpeech(text, max = 600) {
 //         guard(question, answer?) -> {safe}, speak(text) -> Uint8Array }
 // Fails closed: if a safety check can't run, the child hears a gentle redirect.
 async function runAsk(deps, { wav, name }) {
+  const log = deps.log || (() => {});
+  const t0 = Date.now();
+  let step = "transcribe";
   let question = "";
   let status = "ok";
   let answer;
@@ -791,29 +807,38 @@ async function runAsk(deps, { wav, name }) {
     if (question.replace(/[^\p{L}\p{N}]/gu, "").length < 2) {
       status = "unheard";
       answer = SPOKEN.unheard;
-    } else if (!(await deps.guard(question)).safe) {
-      status = "redirect";
-      answer = SPOKEN.redirect;
     } else {
-      const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question));
-      if (!raw) throw new Error("empty answer");
-      if (!(await deps.guard(question, raw)).safe) {
+      step = "guard question";
+      if (!(await deps.guard(question)).safe) {
         status = "redirect";
         answer = SPOKEN.redirect;
       } else {
-        answer = raw;
+        step = "chat";
+        const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question));
+        if (!raw) throw new Error("empty answer");
+        step = "guard answer";
+        if (!(await deps.guard(question, raw)).safe) {
+          status = "redirect";
+          answer = SPOKEN.redirect;
+        } else {
+          answer = raw;
+        }
       }
     }
   } catch (e) {
+    log(`ask failed at ${step}: ${e && e.message}`);
     status = "error";
     answer = SPOKEN.error;
   }
+  const tThink = Date.now();
   let audio = null;
   try {
     audio = await deps.speak(answer);
-  } catch {
+  } catch (e) {
+    log(`ask failed at speak: ${e && e.message}`);
     if (status === "ok") status = "error";
   }
+  log(`ask ${status} in ${tThink - t0} ms + speech ${Date.now() - tThink} ms`);
   return { status, question, answer, audio };
 }
 
@@ -856,6 +881,9 @@ class RelayCore {
   }
 
   async connect(role) {
+    // A new socket means the old one is gone, even if its close event hasn't
+    // arrived yet (or never will): the device already dropped any call locally.
+    await this.endpointClosed(role);
     const peer = peerOf(role);
     const peerSeen = (await this.store.get(`seen:${peer}`)) || 0;
     const presence = { v: 1, t: "presence", role: peer, online: this.transport.isOnline(peer) };

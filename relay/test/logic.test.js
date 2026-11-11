@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { cleanForSpeech, decode, MemoryStore, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
+import { chatText, cleanForSpeech, decode, MemoryStore, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, toVoicePcm } from "../src/adpcm.js";
 
 const shared = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../shared/${f}`, import.meta.url)), "utf8"));
@@ -297,4 +297,28 @@ test("status reports queues, firmware and today's AI usage", async () => {
   assert.equal(s.papa.fw, "0.2.0");
   assert.equal(s.hijo.queued, 1);
   assert.equal(s.ai_questions_today, 1);
+});
+
+test("chat output is read in both Workers AI shapes", () => {
+  assert.equal(chatText({ response: "Hola" }), "Hola");
+  assert.equal(chatText({ choices: [{ message: { role: "assistant", content: "El cielo es azul." } }] }), "El cielo es azul.");
+  assert.equal(chatText("texto"), "texto");
+  assert.equal(chatText({ choices: [] }), "");
+  assert.equal(chatText(null), "");
+  assert.deepEqual(parseGuard({ response: "\n\nsafe" }), { safe: true });
+  assert.deepEqual(parseGuard({ choices: [{ message: { content: "unsafe\nS1" } }] }), { safe: false });
+});
+
+test("a failed ask step is logged", async () => {
+  const lines = [];
+  const deps = {
+    transcribe: async () => "¿por qué el cielo es azul?",
+    guard: async () => ({ safe: true }),
+    chat: async () => "",
+    speak: async () => new Uint8Array([1]),
+    log: (m) => lines.push(m),
+  };
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "error");
+  assert.ok(lines.some((l) => l.includes("chat") && l.includes("empty answer")));
 });

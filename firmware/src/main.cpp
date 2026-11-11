@@ -51,7 +51,7 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.4.2";
+static const char* kFwVersion = "0.5.5";
 
 namespace {
 
@@ -253,21 +253,26 @@ void netTask(void*) {
 // ================================================================ audio
 
 // Feeds ESP8266Audio's decoded MP3 samples into M5Unified's speaker, triple-buffered.
+// Each buffer holds 100 ms of stereo audio at 24 kHz (in PSRAM), and pumpPlayback
+// keeps decoding until the speaker has two queued, so a slow pass of the main
+// loop never starves playback.
 class AudioOutputM5 : public AudioOutput {
  public:
-  bool begin() override { return true; }
+  AudioOutputM5() { mem_ = static_cast<int16_t*>(ps_malloc(3 * kBuf * sizeof(int16_t))); }
+  bool begin() override { n_ = 0; return mem_ != nullptr; }
   bool ConsumeSample(int16_t sample[2]) override {
     if (n_ < kBuf) {
-      buf_[i_][n_++] = sample[0];
-      buf_[i_][n_++] = sample[1];
+      int16_t* b = mem_ + i_ * kBuf;
+      b[n_++] = sample[0];
+      b[n_++] = sample[1];
       return true;
     }
     flush();
-    return false;
+    return false;  // the generator retries this sample on the next loop()
   }
   void flush() override {
     if (!n_) return;
-    M5.Speaker.playRaw(buf_[i_], n_, hertz, true, 1, 0);
+    M5.Speaker.playRaw(mem_ + i_ * kBuf, n_, hertz, true, 1, 0);
     i_ = (i_ + 1) % 3;
     n_ = 0;
   }
@@ -278,8 +283,8 @@ class AudioOutputM5 : public AudioOutput {
   }
 
  private:
-  static const size_t kBuf = 640;
-  int16_t buf_[3][kBuf];
+  static const size_t kBuf = 4800;  // 2400 stereo frames
+  int16_t* mem_ = nullptr;
   size_t n_ = 0, i_ = 0;
 };
 
@@ -366,11 +371,15 @@ void playVoice(const std::vector<uint8_t>& data) {
     app->onPlayDone(false, millis());
     return;
   }
+  voicePolish(playPcm.data(), playPcm.size(), rate, speakerVoiceFx());  // tuned for the Core2's small speaker
   M5.Speaker.playRaw(playPcm.data(), playPcm.size(), rate, false, 1, 0);
   playStart = millis();
   playDurMs = static_cast<uint32_t>(playPcm.size() * 1000ull / rate);
   playingVoice = true;
 }
+
+uint32_t mp3StartMs = 0;
+bool mp3Draining = false;
 
 void playMp3(std::vector<uint8_t>&& data) {
   stopAllAudio();
@@ -378,7 +387,10 @@ void playMp3(std::vector<uint8_t>&& data) {
   mp3Src = new AudioFileSourcePROGMEM(mp3Data.data(), mp3Data.size());
   if (!mp3Out) mp3Out = new AudioOutputM5();
   mp3 = new AudioGeneratorMP3();
+  mp3StartMs = millis();
+  mp3Draining = false;
   if (!mp3->begin(mp3Src, mp3Out)) {
+    LOGF("mp3: decoder refused %u bytes", static_cast<unsigned>(mp3Data.size()));
     stopAllAudio();
     app->onPlayDone(false, millis());
   }
@@ -395,9 +407,18 @@ void pumpPlayback(uint32_t now) {
     }
   }
   if (mp3) {
-    if (mp3->isRunning() && mp3->loop()) {
+    bool running = !mp3Draining && mp3->isRunning();
+    // Decode until two buffers are queued (each loop() fills at most one).
+    for (int i = 0; running && M5.Speaker.isPlaying(0) < 2 && i < 8; ++i) running = mp3->loop();
+    if (!running && !mp3Draining) {
+      mp3Out->flush();  // the last partial buffer
+      mp3Draining = true;
+    }
+    if (running || (mp3Draining && M5.Speaker.isPlaying(0))) {  // let queued audio finish
       app->onPlayProgress(mp3Src->getSize() ? static_cast<float>(mp3Src->getPos()) / mp3Src->getSize() : 0.f);
     } else {
+      LOGF("mp3: played %u of %u bytes in %u ms", static_cast<unsigned>(mp3Src->getPos()),
+           static_cast<unsigned>(mp3Src->getSize()), static_cast<unsigned>(now - mp3StartMs));
       stopAllAudio();
       app->onPlayDone(true, now);
     }
@@ -416,7 +437,18 @@ const size_t kRxRing = kVoiceRate * 3;
 const size_t kRxPrime = kCallChunkSamples * 4;
 
 AdpcmStream txStream;
-int16_t txSlot[kTxSlots][kCallChunkSamples];
+// The mic driver queues at most two recordings, so each slot holds several
+// network chunks: a slow pass of the main loop (UI frame, a send blocking on weak
+// Wi-Fi) must not leave the mic idle, or speech is lost. 4 x 40 ms = 160 ms each.
+const size_t kChunksPerSlot = 4;
+const size_t kSlotSamples = kCallChunkSamples * kChunksPerSlot;
+int16_t* txSlotMem = nullptr;  // kTxSlots * kSlotSamples, in PSRAM (internal RAM is kept for TLS)
+inline int16_t* txSlot(size_t i) { return txSlotMem + i * kSlotSamples; }
+
+void sendChunk(const int16_t* pcm);
+void sendSlot(const int16_t* slot) {
+  for (size_t k = 0; k < kChunksPerSlot; ++k) sendChunk(slot + k * kCallChunkSamples);
+}
 size_t txHead = 0, txQueued = 0;
 bool callTx = false;
 std::vector<std::vector<uint8_t>> txHeld;
@@ -424,7 +456,10 @@ std::vector<std::vector<uint8_t>> txHeld;
 int16_t* rxRing = nullptr;
 size_t rxRead = 0, rxCount = 0;
 bool rxPrimed = false;
-int16_t rxOut[3][kCallChunkSamples];
+// Like the mic, the speaker queues at most two buffers per channel; each holds up
+// to 160 ms so a slow pass of the main loop never leaves the speaker idle.
+const size_t kRxBlock = kCallChunkSamples * 4;
+int16_t* rxOutMem = nullptr;  // 3 * kRxBlock, in PSRAM
 size_t rxOutIdx = 0;
 
 float rms(const int16_t* p, size_t n) {
@@ -433,11 +468,16 @@ float rms(const int16_t* p, size_t n) {
   return std::sqrt(sum / (n / 4)) / 6000.f;
 }
 
+// Per-turn call audio stats in the serial log, to see where call latency builds up.
+uint32_t txChunks = 0, txFirstMs = 0, rxChunks = 0, rxFirstMs = 0;
+
 void sendChunk(const int16_t* pcm) {
   std::vector<uint8_t> c = adpcmEncodeChunk(txStream, pcm, kCallChunkSamples);
   app->onMicLevel(rms(pcm, kCallChunkSamples));
   Floor f = app->view().floor;
   if (f == Floor::Mine) {
+    if (!txChunks) txFirstMs = millis();
+    txChunks += txHeld.size() + 1;
     for (auto& h : txHeld) ws.sendBIN(h.data(), h.size());
     txHeld.clear();
     ws.sendBIN(c.data(), c.size());
@@ -457,14 +497,14 @@ void startCallTx() {
 }
 
 void pumpCallTx() {
-  if (!callTx) return;
+  if (!callTx || !txSlotMem) return;
   size_t inFlight = M5.Mic.isRecording();
   while (txQueued > inFlight) {  // oldest queued slots have finished recording
-    sendChunk(txSlot[(txHead + kTxSlots - txQueued) % kTxSlots]);
+    sendSlot(txSlot((txHead + kTxSlots - txQueued) % kTxSlots));
     --txQueued;
   }
   while (M5.Mic.isRecording() < 2 && txQueued < kTxSlots - 1) {
-    M5.Mic.record(txSlot[txHead], kCallChunkSamples, kVoiceRate);
+    M5.Mic.record(txSlot(txHead), kSlotSamples, kVoiceRate);
     txHead = (txHead + 1) % kTxSlots;
     ++txQueued;
   }
@@ -474,19 +514,25 @@ void stopCallTx() {
   if (!callTx) return;
   while (M5.Mic.isRecording()) delay(1);
   while (txQueued > 0) {
-    sendChunk(txSlot[(txHead + kTxSlots - txQueued) % kTxSlots]);
+    sendSlot(txSlot((txHead + kTxSlots - txQueued) % kTxSlots));
     --txQueued;
   }
   M5.Mic.end();
   M5.Speaker.begin();
   callTx = false;
   txHeld.clear();
+  if (txChunks) LOGF("call tx: %u chunks (%u ms of audio) sent over %u ms", static_cast<unsigned>(txChunks),
+                     static_cast<unsigned>(txChunks * kCallChunkSamples * 1000 / kVoiceRate),
+                     static_cast<unsigned>(millis() - txFirstMs));
+  txChunks = 0;
 }
 
 void onCallAudio(const uint8_t* data, size_t len) {
   if (callTx || app->view().screen != Screen::InCall || !rxRing) return;
   std::vector<int16_t> pcm;
   if (!adpcmDecodeChunk(data, len, pcm)) return;
+  if (!rxChunks) rxFirstMs = millis();
+  ++rxChunks;
   app->onPeerLevel(rms(pcm.data(), pcm.size()));
   for (int16_t s : pcm) {
     if (rxCount == kRxRing) { rxRead = (rxRead + 1) % kRxRing; --rxCount; }  // drop oldest if far behind
@@ -502,21 +548,25 @@ void resetCallRx() {
 }
 
 void pumpCallRx() {
-  if (callTx || !rxRing) return;
+  if (callTx || !rxRing || !rxOutMem) return;
   if (!rxPrimed) {
     if (rxCount < kRxPrime) return;
     rxPrimed = true;
   }
   while (M5.Speaker.isPlaying(2) < 2 && rxCount >= kCallChunkSamples) {
-    int16_t* out = rxOut[rxOutIdx];
-    for (size_t i = 0; i < kCallChunkSamples; ++i) out[i] = rxRing[(rxRead + i) % kRxRing];
-    rxRead = (rxRead + kCallChunkSamples) % kRxRing;
-    rxCount -= kCallChunkSamples;
-    M5.Speaker.playRaw(out, kCallChunkSamples, kVoiceRate, false, 1, 2);
+    size_t n = std::min(rxCount, kRxBlock) / kCallChunkSamples * kCallChunkSamples;
+    int16_t* out = rxOutMem + rxOutIdx * kRxBlock;
+    for (size_t i = 0; i < n; ++i) out[i] = rxRing[(rxRead + i) % kRxRing];
+    rxRead = (rxRead + n) % kRxRing;
+    rxCount -= n;
+    M5.Speaker.playRaw(out, n, kVoiceRate, false, 1, 2);
     rxOutIdx = (rxOutIdx + 1) % 3;
   }
   if (rxCount < kCallChunkSamples && !M5.Speaker.isPlaying(2)) {
     rxPrimed = false;  // ran dry: buffer again before resuming
+    if (rxChunks) LOGF("call rx: %u chunks received over %u ms, played out", static_cast<unsigned>(rxChunks),
+                       static_cast<unsigned>(millis() - rxFirstMs));
+    rxChunks = 0;
     app->onPeerLevel(0.f);
   }
 }
@@ -654,7 +704,10 @@ void onSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
   else if (type == WStype_ERROR) LOGF("ws error: %.*s", static_cast<int>(length), payload ? reinterpret_cast<const char*>(payload) : "");
   if (type == WStype_CONNECTED) app->onConnection(true, now);
   else if (type == WStype_DISCONNECTED && app->view().connected) app->onConnection(false, now);
-  else if (type == WStype_TEXT) app->onFrame(std::string(reinterpret_cast<const char*>(payload), length), now);
+  else if (type == WStype_TEXT) {
+    if (length < 200 && memmem(payload, length, "\"t\":\"call\"", 10)) LOGF("ws < %.*s", static_cast<int>(length), payload);
+    app->onFrame(std::string(reinterpret_cast<const char*>(payload), length), now);
+  }
   else if (type == WStype_BIN) onCallAudio(payload, length);
 }
 
@@ -679,7 +732,10 @@ void runEffects(uint32_t now) {
   Effect e;
   while (app->popEffect(e)) {
     switch (e.type) {
-      case EffectType::SendFrame: ws.sendTXT(e.frame.c_str()); break;
+      case EffectType::SendFrame:
+        if (e.frame.find("\"t\":\"call\"") != std::string::npos) LOGF("ws > %s", e.frame.c_str());
+        ws.sendTXT(e.frame.c_str());
+        break;
       case EffectType::Vibrate: playVibration(static_cast<VibPattern>(e.arg)); break;
       case EffectType::Chime: playChime(static_cast<ChimeKind>(e.arg)); break;
       case EffectType::Persist: persistAt = now + kPersistDelayMs; break;
@@ -783,7 +839,34 @@ int minuteIn(const char* tz) {
   return localMinuteOfDay(static_cast<int64_t>(now), tz);  // pure: never touches TZ (setenv leaks)
 }
 
+// Test hook over USB serial, so flows can be driven from a computer:
+//   "a" / "b" / "c"          click a front button
+//   "down X Y" / "up X Y"    touch the screen at panel coordinates (320x240)
+void readSerialCommands(uint32_t now) {
+  static char line[32];
+  static size_t len = 0;
+  while (Serial.available()) {
+    char ch = static_cast<char>(Serial.read());
+    if (ch != '\n' && ch != '\r') {
+      if (len < sizeof(line) - 1) line[len++] = ch;
+      continue;
+    }
+    line[len] = 0;
+    if (!len) continue;
+    len = 0;
+    int x = 160, y = 120;
+    if (!strcmp(line, "a")) app->onButton(Btn::A, now);
+    else if (!strcmp(line, "b")) app->onButton(Btn::B, now);
+    else if (!strcmp(line, "c")) app->onButton(Btn::C, now);
+    else if (sscanf(line, "down %d %d", &x, &y) == 2) app->onTouch(Touch::Down, x, y, now);
+    else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
+    else { LOGF("serial: unknown command '%s'", line); continue; }
+    LOGF("serial: %s", line);
+  }
+}
+
 void readInput(uint32_t now) {
+  readSerialCommands(now);
   if (M5.BtnA.isPressed() && M5.BtnC.isPressed()) {
     if (!comboSince) comboSince = now;
     if (now - comboSince >= kSetupComboMs && !inSetup()) { comboSince = 0; app->enterWifiSetup(now); }
@@ -800,6 +883,21 @@ void readInput(uint32_t now) {
   }
 }
 
+// While the screen sleeps the radio uses its deeper power save (it wakes for
+// every few beacons instead of every one, so frames arrive a little later) and
+// the speaker amplifier is powered down. The CPU clock is left alone: switching
+// it at runtime made the weaker-signal device lose Wi-Fi right after waking. Waking restores all of it before
+// any effect runs, so sounds for an incoming call or message still play.
+void setLowPower(bool low) {
+  if (low) {
+    if (!M5.Speaker.isPlaying()) M5.Speaker.end();
+    WiFi.setSleep(WIFI_PS_MAX_MODEM);
+  } else {
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    if (!recording && !callTx) M5.Speaker.begin();
+  }
+}
+
 // Mirrors App's sleep decision onto the panel. Wi-Fi and the relay socket stay up.
 void syncDisplaySleep(uint32_t now) {
   bool want = app->view().asleep;
@@ -807,8 +905,10 @@ void syncDisplaySleep(uint32_t now) {
   displayAsleep = want;
   if (want) {
     M5.Display.sleep();  // backlight off + panel sleep mode; touch keeps working
-    LOGF("display sleep");
+    setLowPower(true);
+    LOGF("display sleep (low power)");
   } else {
+    setLowPower(false);
     M5.Display.wakeup();
     M5.Display.setBrightness(wantBrightness);
     renderer->draw(*app);
@@ -908,6 +1008,8 @@ void setup() {
   renderer = new Renderer(M5.Display);
   recBuf = static_cast<int16_t*>(ps_malloc(kRecMaxSamples * sizeof(int16_t)));
   rxRing = static_cast<int16_t*>(ps_malloc(kRxRing * sizeof(int16_t)));
+  txSlotMem = static_cast<int16_t*>(ps_malloc(kTxSlots * kSlotSamples * sizeof(int16_t)));
+  rxOutMem = static_cast<int16_t*>(ps_malloc(3 * kRxBlock * sizeof(int16_t)));
   if (!renderer->begin() || !recBuf || !rxRing) {
     M5.Display.drawString("Sin memoria (PSRAM)", 10, 10);
     for (;;) delay(1000);
@@ -936,7 +1038,14 @@ void loop() {
 
   pumpWifi(now);
   if (WiFi.status() == WL_CONNECTED && !socketStarted) startSocket();
-  if (socketStarted) ws.loop();
+  if (socketStarted) {
+    // WebSocketsClient handles one message per loop() call, and one pass of this
+    // loop (with a UI frame) can take ~100 ms. Call audio arrives 25 times per
+    // second, so during a call drain the socket several times per pass;
+    // otherwise playback falls seconds behind the speaker.
+    int passes = app->view().screen == Screen::InCall ? 16 : 2;
+    for (int i = 0; i < passes; ++i) ws.loop();
+  }
 
   if (now - lastClockMs >= 10000 || lastClockMs == 0) {
     lastClockMs = now;
@@ -955,10 +1064,10 @@ void loop() {
   static uint32_t lastStatus = 0;
   if (now - lastStatus >= 60000) {
     lastStatus = now;
-    LOGF("status: wifi %d rssi %d, ws %d, app connected %d peer %d, screen %d%s, batt %d mV vbus %d mV, heap %u min %u largest internal %u",
+    LOGF("status: wifi %d rssi %d, ws %d, app connected %d peer %d, screen %d%s, batt %d mV vbus %d mV, batt %d mA, heap %u min %u largest internal %u",
          WiFi.status(), WiFi.RSSI(), socketStarted ? static_cast<int>(ws.isConnected()) : -1,
          app->view().connected, app->view().peerOnline, static_cast<int>(app->view().screen),
-         displayAsleep ? " (asleep)" : "", M5.Power.getBatteryVoltage(), M5.Power.getVBUSVoltage(),
+         displayAsleep ? " (asleep)" : "", M5.Power.getBatteryVoltage(), M5.Power.getVBUSVoltage(), static_cast<int>(M5.Power.getBatteryCurrent()),
          static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   }
@@ -968,6 +1077,11 @@ void loop() {
   pumpCallTx();
   pumpCallRx();
   app->tick(now, myMinute, peerMinute, static_cast<int64_t>(time(nullptr)));
+  static int loggedScreen = -1;
+  if (static_cast<int>(app->view().screen) != loggedScreen) {
+    loggedScreen = static_cast<int>(app->view().screen);
+    LOGF("screen %d", loggedScreen);
+  }
   syncDisplaySleep(now);  // before effects, so a wake restores brightness before any new value lands
   runEffects(now);
   handleResults(now);

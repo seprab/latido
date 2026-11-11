@@ -26,6 +26,12 @@ App::App(const AppConfig& cfg, uint32_t seed) : cfg_(cfg), rng_(seed ? seed : 0x
 
 // ================================================================ helpers
 
+uint32_t App::mono(uint32_t now) {
+  if (!clockSet_ || static_cast<int32_t>(now - clockMs_) > 0) clockMs_ = now;
+  clockSet_ = true;
+  return clockMs_;
+}
+
 void App::go(Screen s, uint32_t now) {
   vm_.screen = s;
   vm_.screenSinceMs = now;
@@ -234,6 +240,7 @@ void App::onMicLevel(float level) {
 }
 
 void App::onUploadDone(const std::string& id, bool ok, uint32_t now) {
+  now = mono(now);
   if (vm_.lastSend.id != id) return;
   if (ok) {
     upgradeSend(SendState::Relayed, now);
@@ -245,6 +252,7 @@ void App::onUploadDone(const std::string& id, bool ok, uint32_t now) {
 // ================================================================ input
 
 void App::onButton(Btn b, uint32_t now) {
+  now = mono(now);
   if (vm_.asleep) { wake(now); return; }  // first press only turns the screen on
   lastActivityMs_ = now;
   switch (vm_.screen) {
@@ -337,6 +345,7 @@ void App::onButton(Btn b, uint32_t now) {
 }
 
 void App::onTouch(Touch phase, int x, int y, uint32_t now) {
+  now = mono(now);
   if (vm_.asleep) {  // first touch only turns the screen on; its release is ignored too
     if (phase == Touch::Down) { wake(now); swallowTouchUp_ = true; }
     return;
@@ -466,6 +475,7 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
 }
 
 void App::onConnection(bool up, uint32_t now) {
+  now = mono(now);
   vm_.connected = up;
   if (!up) {
     if (vm_.screen == Screen::Calling || vm_.screen == Screen::Ringing || vm_.screen == Screen::InCall)
@@ -483,6 +493,7 @@ void App::onConnection(bool up, uint32_t now) {
 }
 
 void App::onFrame(const std::string& json, uint32_t now) {
+  now = mono(now);
   Frame f;
   if (!decodeFrame(json, f)) return;
   switch (f.type) {
@@ -631,6 +642,7 @@ void App::onPlayProgress(float p) {
 }
 
 void App::onPlayDone(bool ok, uint32_t now) {
+  now = mono(now);
   if (vm_.screen == Screen::Player) {
     vm_.playBlob.clear();
     go(vm_.returnTo, now);
@@ -840,6 +852,7 @@ void App::handleCall(const Frame& f, uint32_t now) {
 
 void App::onAskResult(const std::string& id, bool ok, const std::string& question,
                       const std::string& answer, uint32_t now) {
+  now = mono(now);
   if (vm_.screen != Screen::Ask || vm_.askPhase != AskPhase::Thinking || id != vm_.askId) return;
   vm_.question = question;
   vm_.answer = answer;
@@ -856,6 +869,7 @@ void App::onAskResult(const std::string& id, bool ok, const std::string& questio
 // ================================================================ Wi-Fi & updates
 
 void App::enterWifiSetup(uint32_t now) {
+  now = mono(now);
   if (vm_.screen == Screen::Recording) cancelRecording(now);
   vm_.networks.clear();
   vm_.scanning = true;
@@ -865,6 +879,7 @@ void App::enterWifiSetup(uint32_t now) {
 }
 
 void App::onWifiScan(const std::vector<WifiNet>& nets, uint32_t now) {
+  now = mono(now);
   (void)now;
   vm_.scanning = false;
   vm_.networks = nets;
@@ -874,6 +889,7 @@ void App::onWifiScan(const std::vector<WifiNet>& nets, uint32_t now) {
 }
 
 void App::onWifiJoin(bool ok, uint32_t now) {
+  now = mono(now);
   if (vm_.screen != Screen::WifiJoin) return;
   vm_.join = ok ? JoinState::Ok : JoinState::Failed;
   vm_.screenSinceMs = now;
@@ -886,6 +902,7 @@ void App::onWifiJoin(bool ok, uint32_t now) {
 }
 
 void App::setUpdate(bool active, float progress, uint32_t now) {
+  now = mono(now);
   vm_.updateProgress = progress;
   if (active && vm_.screen != Screen::Updating) go(Screen::Updating, now);
   if (!active && vm_.screen == Screen::Updating) go(Screen::Home, now);
@@ -894,6 +911,7 @@ void App::setUpdate(bool active, float progress, uint32_t now) {
 // ================================================================ clock
 
 void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
+  now = mono(now);
   vm_.nowMs = now;
   if (epoch > 0) vm_.nowEpoch = epoch;
   vm_.myMinute = myMinute;

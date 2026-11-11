@@ -112,6 +112,18 @@ test("dropping off the network ends the call for the other side", async () => {
   assert.deepEqual([last("papa").action, last("papa").reason], ["end", "dropped"]);
 });
 
+test("reconnecting before the old socket's close arrives still ends the call", async () => {
+  const { plug, call, last } = setup();
+  await plug("papa"); await plug("hijo");
+  await call("papa", "c12", "ring");
+  await call("hijo", "c12", "accept");
+  await plug("hijo");  // new socket; the old one's close event never runs disconnect()
+  assert.deepEqual([last("papa").action, last("papa").reason], ["end", "dropped"]);
+  await call("papa", "c13", "ring");  // not "busy"
+  assert.equal(last("hijo").action, "ring");
+  assert.equal(last("hijo").id, "c13");
+});
+
 test("a stale ring is forgotten after a minute", async () => {
   const { plug, call, last, advance } = setup();
   await plug("papa"); await plug("hijo");
