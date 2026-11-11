@@ -1,0 +1,9 @@
+firmware/include/config.h
+firmware/include/ca_roots.h
+firmware/.pio/
+relay/node_modules/
+relay/.wrangler/
+.DS_Store
+logs/
+audio_ab/
+*.log

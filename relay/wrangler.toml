@@ -1,0 +1,31 @@
+name = "latido-relay"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# Serves the relay (and the phone app at /app) on your own domain.
+routes = [{ pattern = "latido.ponderly.co", custom_domain = true }]
+
+[[durable_objects.bindings]]
+name = "PAIR"
+class_name = "Pair"
+
+# SQLite-backed Durable Objects work on the Workers Free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Pair"]
+
+# Voice notes and firmware images.  Create once:  npx wrangler r2 bucket create latido-blobs
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "latido-blobs"
+
+# Workers AI: speech-to-text, chat, safety check and text-to-speech.
+[ai]
+binding = "AI"
+
+# Secrets (never commit these):
+#   npx wrangler secret put TOKEN_PAPA
+#   npx wrangler secret put TOKEN_HIJO
+#   npx wrangler secret put TOKEN_PHONE
+# Optional, to answer with Claude instead of Llama:
+#   npx wrangler secret put ANTHROPIC_API_KEY

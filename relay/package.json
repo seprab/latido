@@ -1,0 +1,15 @@
+{
+  "name": "latido-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tokens": "node -e \"for (const n of ['TOKEN_PAPA','TOKEN_HIJO','TOKEN_PHONE']) console.log(n + '=' + crypto.randomUUID().replaceAll('-',''))\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

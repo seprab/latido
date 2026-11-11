@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Latido</title>
+<style>
+:root { --bg:#0e1236; --card:#1a2060; --ink:#fff4e0; --muted:#a9acd9; --pink:#ff4f7b; --yellow:#ffd23f; --mint:#4be3ac; --line:#2d3478; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui, -apple-system, sans-serif; padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 24px); }
+h1 { font-size: 28px; margin: 18px 0 4px; letter-spacing: 1px; }
+.status { color: var(--muted); font-size: 14px; min-height: 1.4em; }
+.status b { color: var(--mint); font-weight: 600; }
+nav { display:flex; gap:6px; margin:16px 0; overflow-x:auto; }
+nav button { flex:1; padding:10px 8px; border-radius:12px; border:1px solid var(--line); background:transparent; color:var(--ink); font:inherit; font-size:15px; }
+nav button[aria-selected="true"] { background:var(--card); border-color:var(--yellow); }
+section { display:none; } section.on { display:block; }
+.card { background:var(--card); border-radius:18px; padding:18px; margin-bottom:14px; }
+.rec { width:180px; height:180px; border-radius:50%; margin:10px auto; display:grid; place-items:center; background:var(--pink); color:#fff; font-size:18px; font-weight:700; border:0; touch-action:none; user-select:none; -webkit-user-select:none; box-shadow: 0 0 0 10px rgba(255,79,123,.18); }
+.rec.on { animation: pulse 1s infinite; background:#ff2d63; }
+.rec.call { background: var(--mint); color: #1b1446; }
+.rec.call.wait { background: var(--yellow); }
+.rec.call.talk { background: #ff2d63; color: #fff; animation: pulse 1s infinite; }
+.rec.call.theirs { background: #2d3478; color: var(--ink); }
+.callbar { display:flex; justify-content:space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
+.level { height: 8px; border-radius: 4px; background: #10153f; overflow: hidden; margin-top: 10px; }
+.level i { display:block; height:100%; width:0; background: var(--mint); transition: width .08s; }
+.btn.red { background: var(--pink); color:#fff; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 22px rgba(255,79,123,.08); } }
+.timer { text-align:center; font-variant-numeric: tabular-nums; color:var(--muted); }
+.row { display:flex; gap:8px; margin-top:12px; }
+.row > * { flex:1; }
+.btn { padding:12px; border-radius:12px; border:0; font:inherit; font-weight:700; background:var(--yellow); color:#1b1446; }
+.btn.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+.btn:disabled { opacity:.45; }
+textarea, input[type=text], input[type=password], input[type=number], input[type=time] { width:100%; padding:12px; border-radius:12px; border:1px solid var(--line); background:#10153f; color:var(--ink); font:inherit; }
+textarea { min-height: 96px; resize: vertical; }
+label { display:block; margin:12px 0 6px; color:var(--muted); font-size:14px; }
+.toggle { display:flex; justify-content:space-between; align-items:center; }
+.toggle input { width:52px; height:30px; accent-color: var(--mint); }
+.log { font-size:14px; }
+.log div { border-top:1px solid var(--line); padding:10px 0; }
+.log .q { color: var(--yellow); }
+.log small { color: var(--muted); }
+.msg { min-height:1.4em; margin-top:10px; color: var(--muted); }
+.msg.err { color: var(--pink); }
+.hint { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+.bar { height: 10px; background: #10153f; border-radius: 6px; overflow: hidden; margin: 6px 0 12px; }
+.bar i { display: block; height: 100%; background: var(--yellow); }
+.bar.fuel i { background: var(--pink); }
+.modes button[aria-pressed="true"] { background: var(--yellow); color: #1b1446; }
+.coupon { border-top: 1px solid var(--line); padding: 10px 0; }
+.coupon small { color: var(--muted); display: block; }
+.pool-item { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; font-size: 15px; }
+.pool-item span { flex: 1; }
+.pool-item small { color: var(--muted); }
+.pool-item button { background: transparent; border: 0; color: var(--muted); font: inherit; }
+select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: #10153f; color: var(--ink); font: inherit; }
+</style>
+</head>
+<body>
+<h1>Latido</h1>
+<div class="status" id="status">Conectando…</div>
+
+<div class="card" id="tokenCard" hidden>
+  <label for="token">Pega tu TOKEN_PHONE (se guarda solo en este teléfono)</label>
+  <input type="password" id="token" autocomplete="off">
+  <div class="row"><button class="btn" id="saveToken" type="button">Guardar</button></div>
+</div>
+
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-tab="voz">Voz</button>
+  <button role="tab" aria-selected="false" data-tab="llamar">Llamar</button>
+  <button role="tab" aria-selected="false" data-tab="escribir">Escribir</button>
+  <button role="tab" aria-selected="false" data-tab="cohete">Cohete</button>
+  <button role="tab" aria-selected="false" data-tab="ia">IA</button>
+  <button role="tab" aria-selected="false" data-tab="wifi">Wi‑Fi</button>
+</nav>
+
+<section id="voz" class="on">
+  <div class="card">
+    <p class="hint">Mantén presionado para grabar (hasta 30 s). Suelta para escucharlo antes de enviar.</p>
+    <button class="rec" id="recBtn" type="button">Mantén<br>para hablar</button>
+    <div class="timer" id="recTimer">0:00</div>
+    <div class="row">
+      <button class="btn ghost" id="playNote" type="button" disabled>Escuchar</button>
+      <button class="btn" id="sendNote" type="button" disabled>Enviar</button>
+    </div>
+    <div class="msg" id="vozMsg" aria-live="polite"></div>
+  </div>
+  <div class="card"><div class="row"><button class="btn ghost" id="heartBtn" type="button">Mandar un corazón</button></div></div>
+</section>
+
+<section id="llamar">
+  <div class="card">
+    <p class="hint" id="callHint">Llamada en vivo tipo walkie-talkie: mantén el botón para hablar, suelta para escuchar. Su dispositivo no puede hablar y escuchar al mismo tiempo.</p>
+    <div class="callbar"><span id="callState">Listo</span><span id="callClock"></span></div>
+    <button class="rec call" id="callBtn" type="button">Llamar</button>
+    <div class="level" aria-hidden="true"><i id="callLevel"></i></div>
+    <div class="row">
+      <button class="btn" id="answerBtn" type="button" hidden>Contestar</button>
+      <button class="btn red" id="hangBtn" type="button" hidden>Colgar</button>
+    </div>
+    <div class="msg" id="callMsg" aria-live="polite"></div>
+  </div>
+</section>
+
+<section id="escribir">
+  <div class="card">
+    <p class="hint">Escribe y su dispositivo lo dirá en voz alta. Úsalo cuando no puedas grabar.</p>
+    <textarea id="ttsText" maxlength="400" placeholder="¡Hola campeón! ¿Cómo te fue hoy?"></textarea>
+    <div class="row">
+      <button class="btn ghost" id="ttsPreview" type="button">Escuchar</button>
+      <button class="btn" id="ttsSend" type="button">Enviar como voz</button>
+    </div>
+    <div class="msg" id="ttsMsg" aria-live="polite"></div>
+  </div>
+</section>
+
+<section id="cohete">
+  <div class="card">
+    <strong>El cohete</strong>
+    <label>Combustible (lo que han hablado últimamente)</label><div class="bar fuel"><i id="fuelBar"></i></div>
+    <label>Viaje hacia el próximo regalo</label><div class="bar"><i id="tripBar"></i></div>
+    <div class="msg" id="bondInfo"></div>
+    <div class="row modes">
+      <button class="btn ghost" type="button" data-mode="normal">Normal</button>
+      <button class="btn ghost" type="button" data-mode="visit">Visita</button>
+      <button class="btn ghost" type="button" data-mode="paused">Pausa</button>
+    </div>
+    <p class="hint" style="margin-top:10px">Visita: estás con él, el combustible no baja. Pausa: no puede usar el dispositivo, todo se congela.</p>
+    <div class="toggle"><span>Cohete y regalos activos</span><input type="checkbox" id="bondOn"></div>
+  </div>
+  <div class="card" id="reqCard">
+    <strong>Quiere usar</strong>
+    <div id="requests"></div>
+  </div>
+  <div class="card">
+    <strong>Próximo regalo</strong> <small class="hint">(él no lo ve)</small>
+    <div class="msg" id="nextGift"></div>
+    <div class="row"><button class="btn ghost" id="reroll" type="button">Cambiar</button></div>
+  </div>
+  <div class="card">
+    <strong>Sus vales</strong>
+    <div id="walletList"></div>
+  </div>
+  <div class="card">
+    <strong>Bolsa de regalos</strong>
+    <p class="hint">Sale uno por semana como máximo. Los raros salen poco.</p>
+    <label for="newTitle">Nuevo vale</label><input type="text" id="newTitle" maxlength="64" placeholder="Un día de pesca juntos">
+    <div class="row">
+      <select id="newTag" aria-label="Con quién"><option value="papa">Con Papá</option><option value="abuela">Con la abuela</option></select>
+      <select id="newTier" aria-label="Rareza"><option value="common">Común</option><option value="special">Especial</option><option value="rare">Raro</option></select>
+    </div>
+    <div class="row"><button class="btn" id="addItem" type="button">Agregar</button></div>
+    <div id="poolList"></div>
+  </div>
+</section>
+
+<section id="ia">
+  <div class="card">
+    <div class="toggle"><span>Asistente de IA activo</span><input type="checkbox" id="aiOn"></div>
+    <label for="aiName">Nombre</label><input type="text" id="aiName" maxlength="16">
+    <label for="aiLimit">Preguntas por día</label><input type="number" id="aiLimit" min="0" max="200">
+    <div class="row">
+      <div><label for="aiFrom">Desde</label><input type="time" id="aiFrom"></div>
+      <div><label for="aiTo">Hasta (hora de Bogotá)</label><input type="time" id="aiTo"></div>
+    </div>
+    <div class="row"><button class="btn" id="saveAi" type="button">Guardar</button></div>
+    <div class="msg" id="aiMsg" aria-live="polite"></div>
+  </div>
+  <div class="card">
+    <strong>Lo que ha preguntado</strong>
+    <div class="log" id="aiLog"></div>
+  </div>
+</section>
+
+<section id="wifi">
+  <div class="card">
+    <p class="hint">Envía una red Wi‑Fi a su dispositivo. Le llega la próxima vez que esté en línea (por ejemplo con el hotspot de un celular).</p>
+    <label for="ssid">Nombre de la red</label><input type="text" id="ssid" maxlength="32" autocomplete="off">
+    <label for="pass">Clave</label><input type="text" id="pass" maxlength="64" autocomplete="off">
+    <div class="row"><button class="btn" id="sendWifi" type="button">Enviar red</button></div>
+    <div class="msg" id="wifiMsg" aria-live="polite"></div>
+  </div>
+</section>
+
+<script>
+"use strict";
+/*__ADPCM__*/
+
+const $ = (s) => document.querySelector(s);
+let token = "";
+try { token = localStorage.getItem("latido-token") || ""; } catch {}
+const api = (path, opts = {}) => fetch(path, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
+const say = (el, text, err = false) => { el.textContent = text; el.classList.toggle("err", err); };
+const newId = () => Math.random().toString(36).slice(2, 12);
+let audioCtx = null;
+const ctx = () => (audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)());
+
+function needToken() { $("#tokenCard").hidden = !!token; }
+$("#saveToken").onclick = () => { token = $("#token").value.trim(); try { localStorage.setItem("latido-token", token); } catch {} needToken(); refresh(); connectCallSocket(); };
+
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
+  if (b.dataset.tab === "ia") loadAi();
+  if (b.dataset.tab === "cohete") loadBond();
+});
+
+async function refresh() {
+  if (!token) return;
+  try {
+    const r = await api("/status");
+    if (r.status === 401) { token = ""; needToken(); say($("#status"), "Token incorrecto"); return; }
+    const s = await r.json();
+    const h = s.hijo;
+    $("#status").innerHTML = "";
+    const b = document.createElement("b");
+    b.textContent = h.online ? "Su dispositivo está en línea" : "Su dispositivo está desconectado";
+    const pend = s.bond && s.bond.enabled ? (await (await api("/bond")).json()).pending.length : 0;
+    $("#status").append(b, document.createTextNode((h.queued ? `, ${h.queued} esperando` : "") + (pend ? `. Quiere usar ${pend} vale${pend > 1 ? "s" : ""}: mira Cohete.` : "")));
+  } catch { say($("#status"), "Sin conexión con el servidor"); }
+}
+
+// ---------------------------------------------------------------- playback of LAD1 notes
+function playPcm(pcm, rate) {
+  const c = ctx(), buf = c.createBuffer(1, pcm.length, rate), ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start();
+}
+
+async function upload(bytes, src) {
+  const r = await api("/voice", { method: "POST", headers: { "X-Id": newId(), "X-Src": src }, body: bytes });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+// ---------------------------------------------------------------- record a note
+let rec = null, note = null;
+async function startRec() {
+  if (rec) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const c = ctx(); await c.resume();
+    const source = c.createMediaStreamSource(stream);
+    const proc = c.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    source.connect(proc); proc.connect(c.destination);
+    rec = { stream, source, proc, chunks, start: Date.now(), rate: c.sampleRate };
+    $("#recBtn").classList.add("on");
+    rec.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - rec.start) / 1000);
+      $("#recTimer").textContent = `0:${String(s).padStart(2, "0")}`;
+      if (s >= 30) stopRec();
+    }, 200);
+  } catch { say($("#vozMsg"), "Permite el micrófono para grabar.", true); }
+}
+function stopRec() {
+  if (!rec) return;
+  clearInterval(rec.timer);
+  rec.proc.disconnect(); rec.source.disconnect(); rec.stream.getTracks().forEach((t) => t.stop());
+  $("#recBtn").classList.remove("on");
+  const len = rec.chunks.reduce((n, c) => n + c.length, 0), all = new Float32Array(len);
+  let o = 0; for (const c of rec.chunks) { all.set(c, o); o += c.length; }
+  const pcm = toVoicePcm(all, rec.rate);
+  rec = null;
+  if (pcm.length < VOICE_RATE * 0.7) { say($("#vozMsg"), "Muy corto. Mantén presionado mientras hablas.", true); return; }
+  note = adpcmEncode(pcm);
+  $("#playNote").disabled = $("#sendNote").disabled = false;
+  say($("#vozMsg"), `Listo: ${(pcm.length / VOICE_RATE).toFixed(1)} s. Escúchalo o envíalo.`);
+}
+const recBtn = $("#recBtn");
+recBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); recBtn.setPointerCapture(e.pointerId); startRec(); });
+recBtn.addEventListener("pointerup", stopRec);
+recBtn.addEventListener("pointercancel", stopRec);
+$("#playNote").onclick = () => { const d = adpcmDecode(note); if (d) playPcm(d.pcm, d.rate); };
+$("#sendNote").onclick = async () => {
+  $("#sendNote").disabled = true;
+  try { const r = await upload(note, "mic"); say($("#vozMsg"), r.pushed ? "¡Enviado! Ya le llegó." : "Enviado. Le llegará cuando se conecte."); note = null; $("#playNote").disabled = true; refresh(); }
+  catch (e) { say($("#vozMsg"), `No se pudo enviar (${e.message}).`, true); $("#sendNote").disabled = false; }
+};
+$("#heartBtn").onclick = async () => {
+  const r = await api("/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ heart: 1 }) });
+  say($("#vozMsg"), r.ok ? "Corazón enviado." : "No se pudo enviar.", !r.ok);
+};
+
+// ---------------------------------------------------------------- type to speech
+async function ttsNote() {
+  const text = $("#ttsText").value.trim();
+  if (!text) throw new Error("escribe algo primero");
+  const r = await api("/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+  const audio = await ctx().decodeAudioData(await r.arrayBuffer());
+  return adpcmEncode(toVoicePcm(audio.getChannelData(0), audio.sampleRate));
+}
+$("#ttsPreview").onclick = async () => {
+  say($("#ttsMsg"), "Generando voz…");
+  try { const n = await ttsNote(); const d = adpcmDecode(n); playPcm(d.pcm, d.rate); say($("#ttsMsg"), "Así lo escuchará."); }
+  catch (e) { say($("#ttsMsg"), `No se pudo (${e.message}).`, true); }
+};
+$("#ttsSend").onclick = async () => {
+  say($("#ttsMsg"), "Enviando…");
+  try { const r = await upload(await ttsNote(), "tts"); say($("#ttsMsg"), r.pushed ? "¡Enviado!" : "Enviado. Le llegará cuando se conecte."); $("#ttsText").value = ""; }
+  catch (e) { say($("#ttsMsg"), `No se pudo (${e.message}).`, true); }
+};
+
+// ---------------------------------------------------------------- AI controls
+const toTime = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const fromTime = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+async function loadAi() {
+  const s = await (await api("/settings")).json();
+  $("#aiOn").checked = s.ai_enabled; $("#aiName").value = s.ai_name; $("#aiLimit").value = s.daily_limit;
+  $("#aiFrom").value = toTime(s.ai_from_min); $("#aiTo").value = toTime(s.ai_to_min);
+  const log = await (await api("/ai/log")).json();
+  const box = $("#aiLog"); box.innerHTML = "";
+  if (!log.length) { box.textContent = "Todavía no ha preguntado nada."; return; }
+  for (const e of log.slice().reverse().slice(0, 60)) {
+    const d = document.createElement("div"), q = document.createElement("div"), a = document.createElement("div"), m = document.createElement("small");
+    q.className = "q"; q.textContent = e.q || "(no se entendió)"; a.textContent = e.a;
+    m.textContent = `${new Date(e.at * 1000).toLocaleString("es-CO", { timeZone: "America/Bogota" })} · ${e.role === "papa" ? "tu dispositivo" : "su dispositivo"}${e.status !== "ok" ? " · " + e.status : ""}`;
+    d.append(q, a, m); box.append(d);
+  }
+}
+$("#saveAi").onclick = async () => {
+  const body = { ai_enabled: $("#aiOn").checked, ai_name: $("#aiName").value, daily_limit: +$("#aiLimit").value, ai_from_min: fromTime($("#aiFrom").value), ai_to_min: fromTime($("#aiTo").value) };
+  const r = await api("/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  say($("#aiMsg"), r.ok ? "Guardado. Su dispositivo ya lo sabe." : j.error, !r.ok);
+};
+
+// ---------------------------------------------------------------- rocket & coupons
+const TIER = { common: "común", special: "especial", rare: "raro" };
+const WHO = { papa: "con Papá", abuela: "con la abuela" };
+const post = (path, body) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+async function loadBond() {
+  const s = await (await api("/bond")).json();
+  $("#fuelBar").style.width = `${s.fuel}%`;
+  $("#tripBar").style.width = `${s.pos / 10}%`;
+  const eta = s.eta_hours == null ? "en pausa" : s.eta_hours < 24 ? `en unas ${s.eta_hours} horas` : `en unos ${Math.round(s.eta_hours / 24)} días`;
+  $("#bondInfo").textContent = s.waiting ? "Ya llegó: abre el lunes." : `Próximo regalo ${eta}. Lleva ${s.gifts} en total.`;
+  document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
+  $("#bondOn").checked = s.enabled;
+  $("#nextGift").textContent = s.next ? `${s.next.title} (${WHO[s.next.tag]}, ${TIER[s.next.tier]})` : "La bolsa está vacía.";
+
+  const req = $("#requests"); req.innerHTML = "";
+  $("#reqCard").hidden = !s.pending.length;
+  for (const c of s.pending) {
+    const d = el("div", "coupon");
+    d.append(el("div", null, c.title), el("small", null, WHO[c.tag]));
+    const reason = el("select");
+    for (const r of ["En mi próxima visita", "Este fin de semana no se puede", "Hablemos primero", "Otro día"]) reason.append(el("option", null, r));
+    const row = el("div", "row"), yes = el("button", "btn", "Aceptar"), no = el("button", "btn ghost", "Ahora no");
+    yes.type = no.type = "button";
+    yes.onclick = async () => { await post(`/coupons/${c.id}`, { accept: true }); loadBond(); };
+    no.onclick = async () => { await post(`/coupons/${c.id}`, { accept: false, note: reason.value }); loadBond(); };
+    row.append(yes, no);
+    d.append(reason, row);
+    req.append(d);
+  }
+
+  const w = $("#walletList"); w.innerHTML = "";
+  if (!s.coupons.length) w.append(el("div", "hint", "Todavía no tiene vales."));
+  for (const c of s.coupons) {
+    const d = el("div", "coupon");
+    d.append(el("div", null, c.title), el("small", null, `${WHO[c.tag]} · ${{ wallet: "guardado", pending: "esperando tu respuesta", used: "usado" }[c.state]}`));
+    w.append(d);
+  }
+  loadPool();
+}
+
+async function loadPool() {
+  const pool = await (await api("/pool")).json();
+  const box = $("#poolList"); box.innerHTML = "";
+  for (const it of pool) {
+    const d = el("div", "pool-item"), on = el("input"), txt = el("span", null, it.title), del = el("button", null, "Quitar");
+    on.type = "checkbox"; on.checked = it.enabled; on.setAttribute("aria-label", `Activo: ${it.title}`);
+    on.onchange = () => post(`/pool/${it.id}`, { enabled: on.checked });
+    txt.append(el("small", null, ` ${WHO[it.tag]}, ${TIER[it.tier]}`));
+    del.type = "button";
+    del.onclick = async () => { if (confirm(`¿Quitar “${it.title}”?`)) { await api(`/pool/${it.id}`, { method: "DELETE" }); loadPool(); } };
+    d.append(on, txt, del);
+    box.append(d);
+  }
+}
+
+document.querySelectorAll(".modes button").forEach((b) => b.onclick = async () => { await post("/bond", { mode: b.dataset.mode }); loadBond(); });
+$("#bondOn").onchange = async (e) => { await post("/bond", { enabled: e.target.checked }); loadBond(); };
+$("#reroll").onclick = async () => { await post("/bond/reroll"); loadBond(); };
+$("#addItem").onclick = async () => {
+  const r = await post("/pool", { title: $("#newTitle").value, tag: $("#newTag").value, tier: $("#newTier").value });
+  if (r.ok) { $("#newTitle").value = ""; loadPool(); } else alert((await r.json()).error);
+};
+
+// ---------------------------------------------------------------- live calls
+// The phone joins the relay as "phone": it rings together with your Core2, and
+// whichever answers takes the call. Half-duplex, like the devices.
+const call = { ws: null, id: "", state: "idle", floor: "none", started: 0, stream: null, tx: null, held: [], next: 0, ringTimer: null, lastAudio: 0 };
+const cid = () => Math.random().toString(36).slice(2, 12);
+
+function callUi() {
+  const b = $("#callBtn"), st = call.state, fl = call.floor;
+  b.className = "rec call" + (fl === "requested" ? " wait" : fl === "mine" ? " talk" : fl === "theirs" ? " theirs" : "");
+  b.disabled = st === "calling" || st === "ringing";
+  b.innerHTML = st === "idle" ? "Llamar" : st === "calling" ? "Llamando…" : st === "ringing" ? "Te llama" :
+    fl === "mine" ? "Hablando…<br>suelta para escuchar" : fl === "theirs" ? "Está hablando" : fl === "requested" ? "Un momento…" : "Mantén<br>para hablar";
+  $("#answerBtn").hidden = st !== "ringing";
+  $("#hangBtn").hidden = st === "idle";
+  $("#hangBtn").textContent = st === "ringing" ? "No contestar" : "Colgar";
+  $("#callState").textContent = { idle: "Listo", calling: "Llamando…", ringing: "Te está llamando", active: "En llamada" }[st];
+}
+
+function connectCallSocket() {
+  if (!token || (call.ws && call.ws.readyState <= 1)) return;
+  const ws = new WebSocket(`wss://${location.host}/ws`, ["latido", token]);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (e) => (typeof e.data === "string" ? onCallFrame(JSON.parse(e.data)) : onCallAudio(new Uint8Array(e.data)));
+  ws.onclose = () => { if (call.state !== "idle") endLocal("Se cortó la llamada"); setTimeout(connectCallSocket, 3000); };
+  call.ws = ws;
+}
+const sendCall = (action, extra = {}) => call.ws && call.ws.readyState === 1 && call.ws.send(JSON.stringify({ v: 1, t: "call", id: call.id, action, from: "papa", ...extra }));
+
+function ringTone(on) {
+  clearInterval(call.ringTimer);
+  if (!on) return;
+  const beep = () => { const c = ctx(), o = c.createOscillator(), g = c.createGain(); o.type = "square"; o.frequency.value = 1047; g.gain.value = 0.05; o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + 0.25); navigator.vibrate && navigator.vibrate(200); };
+  beep(); call.ringTimer = setInterval(beep, 2200);
+}
+
+async function openMic() {
+  if (call.stream) return;
+  call.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const c = ctx(); await c.resume();
+  const src = c.createMediaStreamSource(call.stream), proc = c.createScriptProcessor(2048, 1, 1), buf = [];
+  call.tx = { src, proc, enc: newStream() };
+  proc.onaudioprocess = (e) => {
+    if (call.floor !== "mine" && call.floor !== "requested") { buf.length = 0; return; }
+    for (const v of toVoicePcm(e.inputBuffer.getChannelData(0), c.sampleRate)) buf.push(v);
+    while (buf.length >= CALL_CHUNK_SAMPLES) {
+      const pcm = Int16Array.from(buf.splice(0, CALL_CHUNK_SAMPLES)), bytes = adpcmEncodeChunk(call.tx.enc, pcm);
+      if (call.floor === "mine") { call.held.splice(0).forEach((b) => call.ws.send(b)); call.ws.send(bytes); }
+      else if (call.held.length < 25) call.held.push(bytes);
+    }
+  };
+  src.connect(proc); proc.connect(c.destination);
+}
+
+function closeMic() {
+  if (call.tx) { call.tx.proc.disconnect(); call.tx.src.disconnect(); call.tx = null; }
+  if (call.stream) { call.stream.getTracks().forEach((t) => t.stop()); call.stream = null; }
+}
+
+function onCallAudio(bytes) {
+  if (call.state !== "active") return;
+  const d = adpcmDecodeChunk(bytes);
+  if (!d) return;
+  const c = ctx(), b = c.createBuffer(1, d.pcm.length, VOICE_RATE), ch = b.getChannelData(0);
+  let sum = 0;
+  for (let i = 0; i < d.pcm.length; i++) { ch[i] = d.pcm[i] / 32768; sum += ch[i] * ch[i]; }
+  $("#callLevel").style.width = `${Math.min(100, Math.sqrt(sum / d.pcm.length) * 600)}%`;
+  call.lastAudio = Date.now();
+  const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination);
+  if (call.next < c.currentTime) call.next = c.currentTime + 0.16;  // jitter buffer
+  s.start(call.next);
+  call.next += b.duration;
+}
+
+function endLocal(msg) {
+  ringTone(false);
+  closeMic();
+  Object.assign(call, { state: "idle", floor: "none", id: "", held: [], next: 0 });
+  $("#callLevel").style.width = "0";
+  $("#callClock").textContent = "";
+  if (msg) say($("#callMsg"), msg);
+  callUi();
+}
+
+function onCallFrame(f) {
+  if (f.t !== "call") return;
+  if (f.action === "ring") {
+    if (call.state !== "idle") {  // already in a call: decline this one by its own id
+      call.ws.send(JSON.stringify({ v: 1, t: "call", id: f.id, action: "decline", from: "papa", reason: "busy" }));
+      return;
+    }
+    Object.assign(call, { id: f.id, state: "ringing" });
+    ringTone(true); say($("#callMsg"), "Te está llamando."); callUi();
+    return;
+  }
+  if (f.id !== call.id) return;
+  switch (f.action) {
+    case "accept": ringTone(false); Object.assign(call, { state: "active", started: Date.now() }); openMic().catch(() => say($("#callMsg"), "Permite el micrófono para hablar.", true)); break;
+    case "decline": endLocal(f.reason === "sleep" ? "Está durmiendo." : f.reason === "busy" ? "Está ocupado." : "No puede contestar ahora."); return;
+    case "offline": endLocal("Su dispositivo no está conectado."); return;
+    case "busy": endLocal("Ya hay una llamada."); return;
+    case "taken": endLocal("Contestaste en tu dispositivo."); return;
+    case "end": endLocal(call.state === "ringing" ? "Llamada perdida." : f.reason === "dropped" ? "Se cortó la llamada." : "Llamada terminada."); return;
+    case "floor_ok": if (call.floor === "requested") call.floor = "mine"; break;
+    case "floor_busy": call.floor = "theirs"; break;
+    case "talk": call.floor = "theirs"; break;
+    case "listen": if (call.floor === "theirs") call.floor = "none"; $("#callLevel").style.width = "0"; break;
+  }
+  callUi();
+}
+
+$("#callBtn").addEventListener("pointerdown", async (e) => {
+  e.preventDefault();
+  ctx().resume();
+  if (call.state === "idle") {
+    connectCallSocket();
+    call.id = cid(); call.state = "calling"; callUi();
+    const send = () => (call.ws.readyState === 1 ? sendCall("ring") : setTimeout(send, 200));
+    send();
+    setTimeout(() => { if (call.state === "calling") { sendCall("end", { reason: "timeout" }); endLocal("No contestó. Déjale un mensaje de voz."); } }, 30000);
+    return;
+  }
+  if (call.state !== "active" || call.floor !== "none") return;
+  $("#callBtn").setPointerCapture(e.pointerId);
+  call.floor = "requested"; call.held = []; sendCall("talk"); callUi();
+});
+const releaseTalk = () => { if (call.floor === "mine" || call.floor === "requested") { call.floor = "none"; call.held = []; sendCall("listen"); callUi(); } };
+$("#callBtn").addEventListener("pointerup", releaseTalk);
+$("#callBtn").addEventListener("pointercancel", releaseTalk);
+$("#answerBtn").onclick = () => { ctx().resume(); sendCall("accept"); ringTone(false); Object.assign(call, { state: "active", started: Date.now(), floor: "none" }); openMic().catch(() => say($("#callMsg"), "Permite el micrófono para hablar.", true)); callUi(); };
+$("#hangBtn").onclick = () => { sendCall(call.state === "ringing" ? "decline" : "end"); endLocal(call.state === "ringing" ? "" : "Llamada terminada."); };
+setInterval(() => {
+  if (call.state === "active") { const s = Math.floor((Date.now() - call.started) / 1000); $("#callClock").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+  if (Date.now() - call.lastAudio > 300) $("#callLevel").style.width = "0";
+}, 250);
+
+// ---------------------------------------------------------------- Wi-Fi push
+$("#sendWifi").onclick = async () => {
+  const r = await api("/wifi", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ssid: $("#ssid").value.trim(), pass: $("#pass").value }) });
+  const j = await r.json();
+  say($("#wifiMsg"), r.ok ? (j.delivered_now ? "Red guardada en su dispositivo." : "Se guardará cuando se conecte.") : j.error, !r.ok);
+};
+
+needToken();
+refresh();
+connectCallSocket();
+callUi();
+setInterval(refresh, 15000);
+</script>
+</body>
+</html>

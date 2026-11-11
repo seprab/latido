@@ -1,0 +1,300 @@
+// Run with: npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { cleanForSpeech, decode, MemoryStore, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
+import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, toVoicePcm } from "../src/adpcm.js";
+
+const shared = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../shared/${f}`, import.meta.url)), "utf8"));
+const fixtures = shared("protocol-fixtures.json");
+const golden = shared("adpcm-golden.json");
+
+function setup({ startMs = Date.UTC(2026, 10, 20, 15, 0) } = {}) {  // 10:00 in Bogotá
+  const online = { papa: false, hijo: false };
+  const inbox = { papa: [], hijo: [] };
+  const transport = {
+    send(role, text) {
+      if (!online[role]) return false;
+      inbox[role].push(text === "pong" ? text : JSON.parse(text));
+      return true;
+    },
+    isOnline: (role) => online[role],
+  };
+  let t = startMs, n = 0;
+  const relay = new RelayCore({ store: new MemoryStore(), transport, now: () => t, makeId: () => `phone${++n}` });
+  const plug = async (role) => { online[role] = true; await relay.connect(role); };
+  const unplug = async (role) => { online[role] = false; await relay.disconnect(role); };
+  return { relay, inbox, plug, unplug, advance: (ms) => (t += ms) };
+}
+
+const heart = (id) => JSON.stringify({ v: 1, t: "msg", id, from: "papa", to: "hijo", kind: "heart", lvl: 1 });
+const msgs = (list) => list.filter((f) => f.t === "msg");
+const ofType = (list, t) => list.filter((f) => f.t === t);
+
+// ---------------------------------------------------------------- protocol & codec
+
+test("valid fixtures decode (same list the firmware tests use)", () => {
+  for (const f of fixtures.valid) assert.equal(decode(f.frame).error, undefined, f.name);
+});
+
+test("invalid fixtures are rejected", () => {
+  for (const f of fixtures.invalid) assert.ok(decode(f.frame).error, f.name);
+});
+
+test("ADPCM encoder matches the golden bytes shared with the firmware", () => {
+  const pcm = Array.from({ length: golden.samples }, (_, i) => ((i * 37) % 512 - 256) * 60 + ((i * 7919) % 2001 - 1000));
+  assert.equal(Buffer.from(adpcmEncode(pcm)).toString("hex"), golden.hex);
+});
+
+test("ADPCM roundtrip, WAV wrapping and resampling", () => {
+  const pcm = Int16Array.from({ length: 16000 }, (_, i) => Math.round(9000 * Math.sin(i * 0.05)));
+  const enc = adpcmEncode(pcm);
+  assert.equal(enc.length, 12 + 8000);
+  assert.equal(adpcmInfo(enc).ms, 1000);
+  const { rate, pcm: dec } = adpcmDecode(enc);
+  assert.equal(rate, 16000);
+  let err = 0;
+  for (let i = 200; i < pcm.length; i++) err += Math.abs(pcm[i] - dec[i]);
+  assert.ok(err / (pcm.length - 200) < 400);
+  const wav = pcmToWav(dec, rate);
+  assert.equal(new TextDecoder().decode(wav.slice(0, 4)), "RIFF");
+  assert.equal(wav.length, 44 + 32000);
+  assert.equal(toVoicePcm(new Float32Array(48000), 48000).length, 16000);
+  assert.equal(adpcmDecode(new Uint8Array([1, 2, 3])), null);
+});
+
+// ---------------------------------------------------------------- messaging
+
+test("a heart to an online peer arrives at once and the sender gets 'relayed'", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.receive("papa", heart("h1"));
+  assert.equal(msgs(inbox.hijo).length, 1);
+  assert.ok(inbox.papa.some((f) => f.t === "ack" && f.id === "h1" && f.state === "relayed"));
+});
+
+test("an uploaded voice note becomes a message that waits for an offline son", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("papa");
+  const r = await relay.voiceUploaded("papa", { id: "v1", ms: 4200 });
+  assert.equal(r.pushed, false);
+  await plug("hijo");
+  const [m] = msgs(inbox.hijo);
+  assert.equal(m.kind, "voice");
+  assert.equal(m.blob, "v1");
+  assert.equal(m.ms, 4200);
+  assert.ok(inbox.papa.some((f) => f.t === "ack" && f.id === "v1" && f.state === "relayed"));
+});
+
+test("text-to-speech notes are marked as such", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("hijo");
+  await relay.voiceUploaded("papa", { id: "t1", ms: 2500, tts: true });
+  assert.equal(msgs(inbox.hijo)[0].src, "tts");
+});
+
+test("voice notes can't be announced over the socket without an upload", async () => {
+  const { relay } = setup();
+  const r = await relay.receive("papa", JSON.stringify({ v: 1, t: "msg", id: "x", from: "papa", to: "hijo", kind: "voice", blob: "someone-else", ms: 1000 }));
+  assert.ok(r.error);
+});
+
+test("unacked messages are redelivered, acked ones are not", async () => {
+  const { relay, inbox, plug, unplug } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.receive("papa", heart("a"));
+  await relay.receive("papa", heart("b"));
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "a", state: "delivered" }));
+  await unplug("hijo");
+  inbox.hijo.length = 0;
+  await plug("hijo");
+  assert.deepEqual(msgs(inbox.hijo).map((f) => f.id), ["b"]);
+});
+
+test("'seen' reaches Papá even if he was offline, exactly once", async () => {
+  const { relay, inbox, plug, unplug } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.voiceUploaded("papa", { id: "x", ms: 1000 });
+  await unplug("papa");
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "x", state: "seen" }));
+  inbox.papa.length = 0;
+  await plug("papa");
+  assert.equal(ofType(inbox.papa, "ack").filter((a) => a.id === "x" && a.state === "seen").length, 1);
+  await unplug("papa");
+  inbox.papa.length = 0;
+  await plug("papa");
+  assert.equal(ofType(inbox.papa, "ack").length, 0);
+});
+
+test("the relay overrides from/to so a device can't impersonate the other", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "msg", id: "spoof", from: "papa", to: "hijo", kind: "heart", lvl: 1 }));
+  assert.equal(msgs(inbox.hijo).length, 0);
+  assert.equal(msgs(inbox.papa)[0].from, "hijo");
+});
+
+test("presence and AI config are sent on connect", async () => {
+  const { relay, inbox, plug, unplug, advance } = setup();
+  await plug("hijo");
+  assert.deepEqual(ofType(inbox.hijo, "cfg")[0], { v: 1, t: "cfg", ai: true, ai_name: "Chispa", bond: true });
+  await plug("papa");
+  assert.ok(inbox.hijo.some((f) => f.t === "presence" && f.role === "papa" && f.online));
+  advance(60_000);
+  await unplug("papa");
+  assert.equal(inbox.hijo.at(-1).online, false);
+});
+
+test("phone: text and hearts; bad input rejected", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("hijo");
+  assert.equal((await relay.phoneSend({ text: "¿Cómo te fue?" })).kind, "text");
+  assert.equal((await relay.phoneSend({ heart: 3 })).kind, "heart");
+  assert.ok((await relay.phoneSend({})).error);
+  assert.ok((await relay.phoneSend({ text: "ñ".repeat(81) })).error);
+  assert.ok(msgs(inbox.hijo).every((f) => f.from === "papa"));
+});
+
+test("Wi-Fi details pushed from the phone wait until the device is online", async () => {
+  const { relay, inbox, plug } = setup();
+  assert.equal((await relay.pushWifi({ ssid: "Casa Abuela", pass: "clave" })).delivered_now, false);
+  assert.ok((await relay.pushWifi({ ssid: "" })).error);
+  await plug("hijo");
+  assert.deepEqual(ofType(inbox.hijo, "wifi"), [{ v: 1, t: "wifi", ssid: "Casa Abuela", pass: "clave" }]);
+  inbox.hijo.length = 0;
+  await plug("hijo");
+  assert.equal(ofType(inbox.hijo, "wifi").length, 0);  // delivered once
+});
+
+// ---------------------------------------------------------------- AI policy
+
+test("AI kill switch reaches both devices immediately", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.setSettings({ ai_enabled: false });
+  assert.equal(ofType(inbox.hijo, "cfg").at(-1).ai, false);
+  assert.equal(ofType(inbox.papa, "cfg").at(-1).ai, false);
+  assert.deepEqual(await relay.aiCheck("hijo"), { ok: false, reason: "off" });
+  assert.equal((await relay.aiCheck("papa")).ok, true);  // you can still test on yours
+});
+
+test("AI daily limit counts per Bogotá day", async () => {
+  const { relay, advance } = setup();
+  await relay.setSettings({ daily_limit: 2 });
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+  assert.deepEqual(await relay.aiCheck("hijo"), { ok: false, reason: "limit" });
+  advance(24 * 3600_000);
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+});
+
+test("AI only answers inside allowed hours (his local time)", async () => {
+  const late = setup({ startMs: Date.UTC(2026, 10, 21, 2, 0) });  // 21:00 in Bogotá
+  assert.deepEqual(await late.relay.aiCheck("hijo"), { ok: false, reason: "hours" });
+  const early = setup({ startMs: Date.UTC(2026, 10, 20, 11, 30) });  // 06:30
+  assert.deepEqual(await early.relay.aiCheck("hijo"), { ok: false, reason: "hours" });
+});
+
+test("settings are validated", async () => {
+  const { relay } = setup();
+  assert.ok((await relay.setSettings({ ai_name: "" })).error);
+  assert.ok((await relay.setSettings({ daily_limit: 9999 })).error);
+  assert.equal((await relay.setSettings({ ai_name: "Robi" })).settings.ai_name, "Robi");
+});
+
+test("AI log keeps the latest 200 entries", async () => {
+  const { relay } = setup();
+  for (let i = 0; i < 205; i++) await relay.aiLog({ q: `q${i}` });
+  const log = await relay.getAiLog();
+  assert.equal(log.length, 200);
+  assert.equal(log[0].q, "q5");
+});
+
+// ---------------------------------------------------------------- ask pipeline (fake models)
+
+function fakeDeps(over = {}) {
+  const calls = [];
+  return {
+    calls,
+    transcribe: async () => "¿Por qué el cielo es azul?",
+    chat: async (system, q) => { calls.push({ system, q }); return "Porque la luz del sol se dispersa en el aire. ¡El azul rebota más! 🌈"; },
+    guard: async () => ({ safe: true }),
+    speak: async (t) => new TextEncoder().encode(`mp3:${t}`),
+    ...over,
+  };
+}
+
+test("ask: normal question gets a clean spoken answer", async () => {
+  const deps = fakeDeps();
+  const r = await runAsk(deps, { wav: new Uint8Array(), name: "Chispa" });
+  assert.equal(r.status, "ok");
+  assert.equal(r.question, "¿Por qué el cielo es azul?");
+  assert.ok(!r.answer.includes("🌈"));
+  assert.ok(new TextDecoder().decode(r.audio).startsWith("mp3:Porque"));
+  assert.match(deps.calls[0].system, /8 años/);
+  assert.match(deps.calls[0].system, /Chispa/);
+});
+
+test("ask: unsafe question never reaches the chat model", async () => {
+  const deps = fakeDeps({ guard: async (q, a) => ({ safe: a !== undefined }) });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "redirect");
+  assert.equal(r.answer, SPOKEN.redirect);
+  assert.equal(deps.calls.length, 0);
+});
+
+test("ask: unsafe answer is replaced", async () => {
+  const deps = fakeDeps({ guard: async (q, a) => ({ safe: a === undefined }) });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "redirect");
+  assert.equal(r.answer, SPOKEN.redirect);
+});
+
+test("ask: fails closed when the safety check breaks", async () => {
+  const deps = fakeDeps({ guard: async () => { throw new Error("model down"); } });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "error");
+  assert.equal(r.answer, SPOKEN.error);
+  assert.equal(deps.calls.length, 0);
+});
+
+test("ask: silence or mumbling asks him to try again", async () => {
+  const r = await runAsk(fakeDeps({ transcribe: async () => " . " }), { wav: null, name: "Chispa" });
+  assert.equal(r.status, "unheard");
+});
+
+test("guard output parsing and speech cleanup", () => {
+  assert.deepEqual(parseGuard({ response: { safe: false, categories: ["S1"] } }), { safe: false });
+  assert.deepEqual(parseGuard({ response: "safe" }), { safe: true });
+  assert.deepEqual(parseGuard("unsafe\nS10"), { safe: false });
+  assert.throws(() => parseGuard({ response: 42 }));
+  assert.equal(cleanForSpeech("**Hola** _amigo_ 🚀"), "Hola amigo");
+  assert.ok(cleanForSpeech("Una frase. ".repeat(100)).length <= 600);
+});
+
+test("ping gets pong; garbage and forged acks rejected", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("hijo");
+  await relay.receive("hijo", "ping");
+  assert.equal(inbox.hijo.at(-1), "pong");
+  assert.ok((await relay.receive("hijo", "not json")).error);
+  assert.ok((await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "a", state: "relayed" }))).error);
+});
+
+test("status reports queues, firmware and today's AI usage", async () => {
+  const { relay, plug } = setup();
+  await plug("papa");
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "hello", from: "papa", fw: "0.2.0" }));
+  await relay.receive("papa", heart("q1"));
+  await relay.aiCheck("hijo");
+  const s = await relay.status();
+  assert.equal(s.papa.fw, "0.2.0");
+  assert.equal(s.hijo.queued, 1);
+  assert.equal(s.ai_questions_today, 1);
+});

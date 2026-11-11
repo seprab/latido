@@ -1,0 +1,255 @@
+{
+  "_comment": "Golden frames for protocol v1. The firmware (C++) and relay (JS) test suites must agree on every entry. After editing, run: python3 tools/gen_fixtures.py",
+  "valid": [
+    {
+      "name": "heart ping",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a1b2c3\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"heart\",\"lvl\":1}"
+    },
+    {
+      "name": "heart level 3 with ts",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"x9\",\"from\":\"hijo\",\"to\":\"papa\",\"kind\":\"heart\",\"lvl\":3,\"ts\":1761400000}"
+    },
+    {
+      "name": "voice note from mic",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"v-1\",\"from\":\"hijo\",\"to\":\"papa\",\"kind\":\"voice\",\"blob\":\"v-1\",\"ms\":4200}"
+    },
+    {
+      "name": "voice note typed and spoken (tts)",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"t_7\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"voice\",\"blob\":\"t_7\",\"ms\":3100,\"src\":\"tts\",\"ts\":1761400100}"
+    },
+    {
+      "name": "text with accents",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"p_1\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"text\",\"txt\":\"¡Estoy orgulloso de ti, campeón!\"}"
+    },
+    {
+      "name": "text with escaped unicode",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"t1\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"text\",\"txt\":\"Buenas noches \\u00f1 \\ud83d\\ude80\"}"
+    },
+    {
+      "name": "text exactly 160 bytes (80 x ñ)",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"max\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"text\",\"txt\":\"ññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññññ\"}"
+    },
+    {
+      "name": "ack relayed from relay",
+      "frame": "{\"v\":1,\"t\":\"ack\",\"id\":\"a1b2c3\",\"state\":\"relayed\",\"from\":\"relay\",\"to\":\"papa\"}"
+    },
+    {
+      "name": "ack seen",
+      "frame": "{\"v\":1,\"t\":\"ack\",\"id\":\"a1b2c3\",\"state\":\"seen\",\"from\":\"hijo\",\"to\":\"papa\"}"
+    },
+    {
+      "name": "presence online",
+      "frame": "{\"v\":1,\"t\":\"presence\",\"role\":\"hijo\",\"online\":true}"
+    },
+    {
+      "name": "presence offline with seen",
+      "frame": "{\"v\":1,\"t\":\"presence\",\"role\":\"papa\",\"online\":false,\"seen\":1761400000}"
+    },
+    {
+      "name": "hello",
+      "frame": "{\"v\":1,\"t\":\"hello\",\"from\":\"hijo\",\"fw\":\"0.2.0\"}"
+    },
+    {
+      "name": "cfg ai on with name",
+      "frame": "{\"v\":1,\"t\":\"cfg\",\"ai\":true,\"ai_name\":\"Chispa\"}"
+    },
+    {
+      "name": "cfg ai off",
+      "frame": "{\"v\":1,\"t\":\"cfg\",\"ai\":false}"
+    },
+    {
+      "name": "wifi push",
+      "frame": "{\"v\":1,\"t\":\"wifi\",\"ssid\":\"Casa Abuela\",\"pass\":\"clave-123\"}"
+    },
+    {
+      "name": "wifi open network",
+      "frame": "{\"v\":1,\"t\":\"wifi\",\"ssid\":\"Biblioteca\",\"pass\":\"\"}"
+    },
+    {
+      "name": "whitespace tolerant",
+      "frame": " { \"v\" : 1 , \"t\" : \"hello\" , \"from\" : \"papa\" } "
+    },
+    {
+      "name": "cfg with rocket flag",
+      "frame": "{\"v\":1,\"t\":\"cfg\",\"ai\":true,\"ai_name\":\"Chispa\",\"bond\":true}"
+    },
+    {
+      "name": "bond snapshot",
+      "frame": "{\"v\":1,\"t\":\"bond\",\"fuel\":72,\"pos\":431,\"trips\":3,\"waiting\":false,\"mode\":\"normal\",\"gifts\":3}"
+    },
+    {
+      "name": "bond waiting on the pad during a visit",
+      "frame": "{\"v\":1,\"t\":\"bond\",\"fuel\":100,\"pos\":1000,\"trips\":8,\"waiting\":true,\"mode\":\"visit\",\"gifts\":8}"
+    },
+    {
+      "name": "new coupon",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Ir al cine juntos\",\"tag\":\"papa\",\"tier\":\"special\",\"state\":\"new\"}"
+    },
+    {
+      "name": "coupon back in wallet with a note",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Comida china con la abuela\",\"tag\":\"abuela\",\"tier\":\"special\",\"state\":\"wallet\",\"note\":\"En mi próxima visita\"}"
+    },
+    {
+      "name": "redeem",
+      "frame": "{\"v\":1,\"t\":\"redeem\",\"id\":\"k3x9\"}"
+    },
+    {
+      "name": "call ring from papa",
+      "frame": "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"ring\",\"from\":\"papa\"}"
+    },
+    {
+      "name": "call decline with reason",
+      "frame": "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"decline\",\"reason\":\"sleep\"}"
+    },
+    {
+      "name": "call floor granted",
+      "frame": "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"floor_ok\"}"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong version",
+      "frame": "{\"v\":2,\"t\":\"hello\",\"from\":\"papa\"}"
+    },
+    {
+      "name": "unknown type",
+      "frame": "{\"v\":1,\"t\":\"party\",\"from\":\"papa\"}"
+    },
+    {
+      "name": "heart level 4",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"heart\",\"lvl\":4}"
+    },
+    {
+      "name": "heart without level",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"heart\"}"
+    },
+    {
+      "name": "stickers are gone",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"sticker\",\"stk\":\"ball\"}"
+    },
+    {
+      "name": "voice too short",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"voice\",\"blob\":\"a\",\"ms\":100}"
+    },
+    {
+      "name": "voice too long",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"voice\",\"blob\":\"a\",\"ms\":60001}"
+    },
+    {
+      "name": "voice bad blob",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"voice\",\"blob\":\"../x\",\"ms\":1000}"
+    },
+    {
+      "name": "voice bad src",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"voice\",\"blob\":\"a\",\"ms\":1000,\"src\":\"radio\"}"
+    },
+    {
+      "name": "empty text",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"text\",\"txt\":\"\"}"
+    },
+    {
+      "name": "text over 160 bytes",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"text\",\"txt\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"
+    },
+    {
+      "name": "id with space",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a b\",\"from\":\"papa\",\"to\":\"hijo\",\"kind\":\"heart\",\"lvl\":1}"
+    },
+    {
+      "name": "from equals to",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"papa\",\"kind\":\"heart\",\"lvl\":1}"
+    },
+    {
+      "name": "missing kind",
+      "frame": "{\"v\":1,\"t\":\"msg\",\"id\":\"a\",\"from\":\"papa\",\"to\":\"hijo\"}"
+    },
+    {
+      "name": "nested object",
+      "frame": "{\"v\":1,\"t\":\"hello\",\"from\":\"papa\",\"x\":{\"y\":1}}"
+    },
+    {
+      "name": "array value",
+      "frame": "{\"v\":1,\"t\":\"hello\",\"from\":\"papa\",\"x\":[1]}"
+    },
+    {
+      "name": "float version",
+      "frame": "{\"v\":1.5,\"t\":\"hello\",\"from\":\"papa\"}"
+    },
+    {
+      "name": "ack bad state",
+      "frame": "{\"v\":1,\"t\":\"ack\",\"id\":\"a\",\"state\":\"maybe\"}"
+    },
+    {
+      "name": "presence for relay role",
+      "frame": "{\"v\":1,\"t\":\"presence\",\"role\":\"relay\",\"online\":true}"
+    },
+    {
+      "name": "cfg missing ai",
+      "frame": "{\"v\":1,\"t\":\"cfg\",\"ai_name\":\"Chispa\"}"
+    },
+    {
+      "name": "cfg name too long",
+      "frame": "{\"v\":1,\"t\":\"cfg\",\"ai\":true,\"ai_name\":\"xxxxxxxxxxxxxxxxx\"}"
+    },
+    {
+      "name": "wifi ssid too long",
+      "frame": "{\"v\":1,\"t\":\"wifi\",\"ssid\":\"sssssssssssssssssssssssssssssssss\",\"pass\":\"x\"}"
+    },
+    {
+      "name": "wifi missing pass",
+      "frame": "{\"v\":1,\"t\":\"wifi\",\"ssid\":\"Casa\"}"
+    },
+    {
+      "name": "not an object",
+      "frame": "[1,2,3]"
+    },
+    {
+      "name": "truncated",
+      "frame": "{\"v\":1,\"t\":\"hello\""
+    },
+    {
+      "name": "bond fuel over 100",
+      "frame": "{\"v\":1,\"t\":\"bond\",\"fuel\":101,\"pos\":0,\"trips\":0,\"waiting\":false,\"mode\":\"normal\",\"gifts\":0}"
+    },
+    {
+      "name": "bond bad mode",
+      "frame": "{\"v\":1,\"t\":\"bond\",\"fuel\":50,\"pos\":0,\"trips\":0,\"waiting\":false,\"mode\":\"turbo\",\"gifts\":0}"
+    },
+    {
+      "name": "bond missing waiting",
+      "frame": "{\"v\":1,\"t\":\"bond\",\"fuel\":50,\"pos\":0,\"trips\":0,\"mode\":\"normal\",\"gifts\":0}"
+    },
+    {
+      "name": "coupon bad tag",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"a\",\"title\":\"x\",\"tag\":\"tio\",\"tier\":\"common\",\"state\":\"new\"}"
+    },
+    {
+      "name": "coupon empty title",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"a\",\"title\":\"\",\"tag\":\"papa\",\"tier\":\"common\",\"state\":\"new\"}"
+    },
+    {
+      "name": "coupon title over 64 bytes",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"a\",\"title\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"tag\":\"papa\",\"tier\":\"common\",\"state\":\"new\"}"
+    },
+    {
+      "name": "coupon bad state",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"a\",\"title\":\"x\",\"tag\":\"papa\",\"tier\":\"common\",\"state\":\"lost\"}"
+    },
+    {
+      "name": "redeem bad id",
+      "frame": "{\"v\":1,\"t\":\"redeem\",\"id\":\"no spaces\"}"
+    },
+    {
+      "name": "call unknown action",
+      "frame": "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"video\"}"
+    },
+    {
+      "name": "call missing id",
+      "frame": "{\"v\":1,\"t\":\"call\",\"action\":\"ring\"}"
+    },
+    {
+      "name": "call reason too long",
+      "frame": "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"end\",\"reason\":\"xxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+    }
+  ]
+}
