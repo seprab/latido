@@ -24,12 +24,12 @@ static const int kInboxRows = 4;
 static const int kWifiRowH = 36;
 static const int kWifiRows = 5;
 
-// Home screen sound controls, either side of the big button.
-// Round mute button on the right, half the mic's size (tap: all sound off / on).
-static const int kMuteBtnX = 252, kMuteBtnY = 100, kMuteBtnR = 24, kMuteBtnHitR = 30;
-// Vertical volume slider on the left (top = loudest). Drag anywhere in the hit box.
-static const int kVolX = 68, kVolY0 = 52, kVolY1 = 148;
-static const int kVolHitX0 = 30, kVolHitX1 = 100, kVolHitY0 = 36, kVolHitY1 = 162;
+// Home screen sound controls, side by side to the right of the big button.
+// Round mute button, half the mic's size (tap: all sound off / on).
+static const int kMuteBtnX = 246, kMuteBtnY = 100, kMuteBtnR = 24, kMuteBtnHitR = 28;
+// Vertical volume slider at the right edge (top = loudest). Drag anywhere in the hit box.
+static const int kVolX = 298, kVolY0 = 52, kVolY1 = 148;
+static const int kVolHitX0 = 278, kVolHitX1 = 320, kVolHitY0 = 36, kVolHitY1 = 162;
 static const int kVolumeSteps = 10;
 static const int kVolumeDefault = 7;
 

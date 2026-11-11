@@ -358,14 +358,14 @@ void Renderer::home(const App& app) {
   badge(27 + textW("BUZ\xC3\x93N") / 2 + 6, app.unread());
 }
 
-// Volume slider (left of the mic) and mute button (right). Geometry from Layout.h, halved.
+// Mute button and volume slider, side by side right of the mic. Geometry from Layout.h, halved.
 void Renderer::soundControls(const App& app) {
   const ViewModel& v = app.view();
   const int tx = kVolX / 2, y0 = kVolY0 / 2, y1 = kVolY1 / 2;
   int ky = y1 - v.volume * (y1 - y0) / kVolumeSteps;
   rect(tx - 1, y0, 3, y1 - y0 + 1, '1');
   rect(tx - 1, ky, 3, y1 - ky + 1, v.muted ? 'a' : '4');
-  for (int i = 0; i <= kVolumeSteps; i += 5) rect(tx - 4, y1 - i * (y1 - y0) / kVolumeSteps, 2, 1, 'a');
+  for (int i = 0; i <= kVolumeSteps; i += 5) rect(tx + 3, y1 - i * (y1 - y0) / kVolumeSteps, 2, 1, 'a');
   circle(tx, ky, 4, 'b');
   circle(tx, ky, 3, v.muted ? 'a' : '7');
   // small speaker under the track: quiet end
