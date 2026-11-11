@@ -231,11 +231,18 @@ void Renderer::background(const App& app) {
   const ViewModel& v = app.view();
   uint32_t t = v.nowMs;
   rect(0, 0, 160, 120, '0');
-  rect(0, 84, 160, 36, '1');
-  for (int x = 0; x < 160; x += 2) rect(x + ((x / 2) % 2), 82, 1, 1, '1');
-  for (const auto& s : stars_) {
-    int x = ((s.x - static_cast<int>(t / 400)) % 160 + 160) % 160;
-    if ((static_cast<int>(t / 300) + s.p) % 9 > 1) rect(x, s.y, 1, 1, s.p % 3 ? 'a' : '7');
+  // Chispa lives in open space: no ground, and a second layer of stars fills the lower half.
+  bool space = v.screen == Screen::Ask;
+  if (!space) {
+    rect(0, 84, 160, 36, '1');
+    for (int x = 0; x < 160; x += 2) rect(x + ((x / 2) % 2), 82, 1, 1, '1');
+  }
+  for (int layer = 0; layer < (space ? 2 : 1); ++layer) {
+    for (const auto& s : stars_) {
+      int sx = layer ? (s.x * 7 + 53) % 160 : s.x, sy = layer ? s.y + 40 : s.y;
+      int x = ((sx - static_cast<int>(t / 400)) % 160 + 160) % 160;
+      if (sy < 120 && (static_cast<int>(t / 300) + s.p + layer * 4) % 9 > 1) rect(x, sy, 1, 1, s.p % 3 ? 'a' : '7');
+    }
   }
   if (v.screen == Screen::Home && !v.quiet) {
     for (int k = -7; k <= 7; ++k) line(80 + k * 6, 84, 80 + k * 34, 120, '2');
@@ -266,10 +273,10 @@ void Renderer::hud(const App& app) {
     text(b, x + 7, 2, 'a');
   }
   if (v.bond.enabled && v.bond.known) rect(0, 10, 160 * v.bond.fuel / 100, 1, '4');  // shared fuel
-  // Speaker: tap it on the home screen to mute or unmute everything.
-  rect(112, 4, 2, 3, '7'); rect(114, 3, 1, 5, '7'); rect(115, 2, 1, 7, '7');
-  if (v.muted) { line(117, 3, 121, 7, '3'); line(121, 3, 117, 7, '3'); }
-  else { rect(117, 4, 1, 3, 'a'); rect(119, 3, 1, 5, 'a'); }
+  if (v.muted) {  // reminder on every screen; the button itself is on the home screen
+    rect(112, 4, 2, 3, '7'); rect(114, 3, 1, 5, '7'); rect(115, 2, 1, 7, '7');
+    line(117, 3, 121, 7, '3'); line(121, 3, 117, 7, '3');
+  }
   if (v.connected) {
     for (int i = 0; i < 3; ++i) rect(128 + i * 3, 8 - (i + 1) * 2, 2, (i + 1) * 2, '7');
   } else {
@@ -323,6 +330,7 @@ void Renderer::home(const App& app) {
   circle(80, 50, 24, '3');
   circle(74, 43, 6, 'c');
   sprite(art::kMic, 70, 36, 2);
+  soundControls(app);
   if (v.lastSend.startMs && t - v.lastSend.startMs < 900) {
     float e = anim::easeInCubic(anim::progress(v.lastSend.startMs, t, 900));
     int y = static_cast<int>(std::lround(anim::lerp(46.f, -20.f, e)));
@@ -348,6 +356,36 @@ void Renderer::home(const App& app) {
   if (v.bond.enabled) strip(app);
   hints("BUZ\xC3\x93N", "LLAMAR", v.aiEnabled ? upper(v.aiName).c_str() : "");
   badge(27 + textW("BUZ\xC3\x93N") / 2 + 6, app.unread());
+}
+
+// Volume slider (left of the mic) and mute button (right). Geometry from Layout.h, halved.
+void Renderer::soundControls(const App& app) {
+  const ViewModel& v = app.view();
+  const int tx = kVolX / 2, y0 = kVolY0 / 2, y1 = kVolY1 / 2;
+  int ky = y1 - v.volume * (y1 - y0) / kVolumeSteps;
+  rect(tx - 1, y0, 3, y1 - y0 + 1, '1');
+  rect(tx - 1, ky, 3, y1 - ky + 1, v.muted ? 'a' : '4');
+  for (int i = 0; i <= kVolumeSteps; i += 5) rect(tx - 4, y1 - i * (y1 - y0) / kVolumeSteps, 2, 1, 'a');
+  circle(tx, ky, 4, 'b');
+  circle(tx, ky, 3, v.muted ? 'a' : '7');
+  // small speaker under the track: quiet end
+  rect(tx - 3, y1 + 6, 2, 3, 'a'); rect(tx - 1, y1 + 5, 1, 5, 'a'); rect(tx, y1 + 4, 1, 7, 'a');
+
+  const int bx = kMuteBtnX / 2, by = kMuteBtnY / 2, r = kMuteBtnR / 2;
+  circle(bx, by, r + 1, v.muted ? 'c' : '2');
+  circle(bx, by, r, v.muted ? 'b' : '1');
+  rect(bx - 7, by - 2, 3, 5, '7');       // speaker body
+  rect(bx - 4, by - 3, 1, 7, '7');
+  rect(bx - 3, by - 4, 1, 9, '7');
+  rect(bx - 2, by - 5, 1, 11, '7');
+  if (v.muted) {
+    line(bx + 1, by - 3, bx + 6, by + 2, '3'); line(bx + 2, by - 3, bx + 7, by + 2, '3');
+    line(bx + 6, by - 3, bx + 1, by + 2, '3'); line(bx + 7, by - 3, bx + 2, by + 2, '3');
+  } else {
+    rect(bx + 1, by - 2, 1, 5, '6');
+    rect(bx + 3, by - 4, 1, 9, '6');
+    rect(bx + 5, by - 6, 1, 13, '6');
+  }
 }
 
 void Renderer::recording(const App& app) {

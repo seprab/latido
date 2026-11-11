@@ -15,13 +15,14 @@
 #include <vector>
 
 #include "Keyboard.h"
+#include "Layout.h"
 #include "Protocol.h"
 
 namespace latido {
 
 enum class Screen : uint8_t { Home, Recording, Incoming, Inbox, Player, Ask, WifiList, WifiPass, WifiJoin, Updating, Gift, Wallet, CouponView, Calling, Ringing, InCall };
 enum class Btn : uint8_t { A, B, C };
-enum class Touch : uint8_t { Down, Up };
+enum class Touch : uint8_t { Down, Up, Move };  // Move: finger dragged while down
 enum class RecPurpose : uint8_t { Note, Ask, Call };
 enum class Floor : uint8_t { None, Requested, Mine, Theirs };
 enum class AskPhase : uint8_t { Idle, Recording, Thinking, Speaking, Answer, Error };
@@ -46,6 +47,7 @@ enum class EffectType : uint8_t {
   JoinWifi,    // a: ssid, b: password
   SaveWifi,    // a: ssid, b: password
   SetMute,     // arg: 1 = all sound off, 0 = on (main.cpp applies and remembers it)
+  SetVolume,   // arg: 0..kVolumeSteps (main.cpp applies and remembers it)
 };
 enum class VibPattern : uint8_t { Heartbeat, Tap, Strong };
 enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback };
@@ -200,6 +202,8 @@ struct ViewModel {
 
   // All sound off (vibration stays). Toggled from the speaker icon on the home screen.
   bool muted = false;
+  // Speaker volume, 0..kVolumeSteps. Set from the slider on the home screen.
+  int volume = layout::kVolumeDefault;
 };
 
 class App {
@@ -222,6 +226,8 @@ class App {
   void setAskLayout(int lines, int visible, int lastStart);
   // Restores the saved mute setting at boot (no effect emitted).
   void setMuted(bool m) { vm_.muted = m; }
+  // Restores the saved volume at boot (no effect emitted).
+  void setVolume(int v) { vm_.volume = v < 0 ? 0 : (v > layout::kVolumeSteps ? layout::kVolumeSteps : v); }
   void onPlayDone(bool ok, uint32_t now);
   void onAskResult(const std::string& id, bool ok, const std::string& question,
                    const std::string& answer, uint32_t now);
@@ -258,6 +264,9 @@ class App {
   int walletRowAt(int x, int y) const; // index into wallet() or -1
   int wifiRowAt(int x, int y) const;   // absolute network index or -1
   static bool inButton(int x, int y);
+  static bool inMuteButton(int x, int y);
+  static bool inVolume(int x, int y);
+  void dragVolume(int y);
   bool isQuietAt(int minute) const;
 
  private:

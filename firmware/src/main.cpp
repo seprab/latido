@@ -51,7 +51,7 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.6.0";
+static const char* kFwVersion = "0.7.0";
 
 namespace {
 
@@ -70,7 +70,7 @@ WiFiMulti wifiMulti;
 Preferences prefs;
 String authHeader;
 bool socketStarted = false;
-uint32_t persistAt = 0, comboSince = 0, lastClockMs = 0, lastWifiTry = 0, nextOtaCheck = 60000;
+uint32_t persistAt = 0, volumeSaveAt = 0, comboSince = 0, lastClockMs = 0, lastWifiTry = 0, nextOtaCheck = 60000;
 int myMinute = -1, peerMinute = -1;
 
 // Display sleep (decided by App) and battery protection.
@@ -325,8 +325,13 @@ void cachePut(const std::string& id, std::vector<uint8_t>&& data) {
 
 // Mute is a speaker volume of zero: one switch silences chimes, voice notes,
 // calls and Chispa alike. Vibration is untouched, so messages are still felt.
-const uint8_t kVolume = 140;
-void applyMute(bool muted) { M5.Speaker.setVolume(muted ? 0 : kVolume); }
+// Slider steps map to speaker volume on a rough loudness curve (step 7 = the old fixed 140).
+const uint8_t kVolumeCurve[layout::kVolumeSteps + 1] = {0, 18, 32, 48, 66, 86, 110, 140, 172, 210, 250};
+bool soundMuted = false;
+int soundLevel = layout::kVolumeDefault;
+void applySound() { M5.Speaker.setVolume(soundMuted ? 0 : kVolumeCurve[soundLevel]); }
+void applyMute(bool muted) { soundMuted = muted; applySound(); }
+void applyVolume(int level) { soundLevel = level < 0 ? 0 : (level > layout::kVolumeSteps ? layout::kVolumeSteps : level); applySound(); }
 
 void stopAllAudio() {
   if (mp3 && mp3->isRunning()) mp3->stop();
@@ -745,6 +750,10 @@ void runEffects(uint32_t now) {
         prefs.end();
         LOGF("sound %s", e.arg ? "muted" : "on");
         break;
+      case EffectType::SetVolume:
+        applyVolume(e.arg);
+        volumeSaveAt = now + 1500;  // saved once the finger settles, not on every step
+        break;
       case EffectType::SendFrame:
         if (e.frame.find("\"t\":\"call\"") != std::string::npos) LOGF("ws > %s", e.frame.c_str());
         ws.sendTXT(e.frame.c_str());
@@ -788,6 +797,13 @@ void runEffects(uint32_t now) {
         break;
       case EffectType::SaveWifi: saveNetwork(e.a, e.b); break;
     }
+  }
+  if (volumeSaveAt && now >= volumeSaveAt) {
+    volumeSaveAt = 0;
+    prefs.begin("latido", false);
+    prefs.putUChar("volume", static_cast<uint8_t>(soundLevel));
+    prefs.end();
+    LOGF("volume %d", soundLevel);
   }
   if (persistAt && now >= persistAt) {
     persistAt = 0;
@@ -893,6 +909,7 @@ void dumpScreen() {
 // Test hook over USB serial, so flows can be driven from a computer:
 //   "a" / "b" / "c"          click a front button
 //   "down X Y" / "up X Y"    touch the screen at panel coordinates (320x240)
+//   "move X Y"               drag a held finger (volume slider)
 //   "shot"                   dump the current frame (see dumpScreen)
 void readSerialCommands(uint32_t now) {
   static char line[32];
@@ -913,6 +930,7 @@ void readSerialCommands(uint32_t now) {
     else if (!strcmp(line, "shot")) { dumpScreen(); continue; }
     else if (sscanf(line, "down %d %d", &x, &y) == 2) app->onTouch(Touch::Down, x, y, now);
     else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
+    else if (sscanf(line, "move %d %d", &x, &y) == 2) app->onTouch(Touch::Move, x, y, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
     LOGF("serial: %s", line);
   }
@@ -930,8 +948,15 @@ void readInput(uint32_t now) {
   if (M5.BtnB.wasClicked()) app->onButton(Btn::B, now);
   if (M5.BtnC.wasClicked()) app->onButton(Btn::C, now);
   auto t = M5.Touch.getDetail();
+  static int lastX = -1, lastY = -1;  // last position sent, so a still finger sends no moves
   if (t.y < 240) {
-    if (t.wasPressed()) app->onTouch(Touch::Down, t.x, t.y, now);
+    if (t.wasPressed()) {
+      app->onTouch(Touch::Down, t.x, t.y, now);
+      lastX = t.x; lastY = t.y;
+    } else if (t.isPressed() && (t.x != lastX || t.y != lastY)) {
+      app->onTouch(Touch::Move, t.x, t.y, now);
+      lastX = t.x; lastY = t.y;
+    }
     if (t.wasReleased()) app->onTouch(Touch::Up, t.x, t.y, now);
   }
 }
@@ -1049,7 +1074,7 @@ void setup() {
     else if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) LOGF("wifi disconnected, reason %d", info.wifi_sta_disconnected.reason);
   });
   M5.Display.setBrightness(160);
-  M5.Speaker.setVolume(kVolume);
+  applySound();  // defaults until the saved volume and mute are read below
 
   AppConfig ac;
   ac.role = LATIDO_ROLE;
@@ -1071,8 +1096,11 @@ void setup() {
   prefs.begin("latido", true);
   app->loadInbox(prefs.getString("inbox", "").c_str());
   bool muted = prefs.getBool("muted", false);
+  int volume = prefs.getUChar("volume", layout::kVolumeDefault);
   prefs.end();
   app->setMuted(muted);
+  app->setVolume(volume);
+  soundLevel = app->view().volume;
   applyMute(muted);
 
   jobs = xQueueCreate(8, sizeof(Job*));

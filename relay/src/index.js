@@ -21,7 +21,9 @@ const MODELS = {
   guard: "@cf/meta/llama-guard-3-8b",
   tts: "@cf/deepgram/aura-2-es",  // native Spanish voice; returns MP3, which the device plays directly
 };
-const VOICE = "celeste";  // Colombian accent. Others: estrella, diana, carina, selena, sirio, alvaro, javier
+const VOICE = "aquila";  // male, Latin American accent
+// Spanish aura-2 voices that /tts can preview ({"text", "voice"}) before switching VOICE.
+const VOICES = new Set(["aquila", "sirio", "javier", "nestor", "alvaro", "celeste", "estrella", "diana", "carina", "selena"]);
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -119,7 +121,7 @@ function aiDeps(env) {
       if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
       return adpcmEncode(v.pcm);
     },
-    speakMp3: async (text) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "mp3" })),
+    speakMp3: async (text, voice = VOICE) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: voice, encoding: "mp3" })),
     log: (m) => console.log(m),
   };
 }
@@ -357,9 +359,10 @@ export default {
     if (item && request.method === "POST") return toDO("/pool-update", { method: "POST", body: { ...(await jsonBody()), id: item[1] } });
     if (item && request.method === "DELETE") return toDO("/pool-delete", { method: "POST", body: { id: item[1] } });
     if (path === "/tts" && request.method === "POST") {
-      const { text } = await request.json().catch(() => ({}));
+      const { text, voice } = await request.json().catch(() => ({}));
       if (typeof text !== "string" || !text.trim() || text.length > 400) return json({ error: "text must be 1-400 chars" }, 400);
-      const mp3 = await aiDeps(env).speakMp3(text.trim());
+      if (voice !== undefined && !VOICES.has(voice)) return json({ error: "unknown voice" }, 400);
+      const mp3 = await aiDeps(env).speakMp3(text.trim(), voice);
       return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
     }
     return json({ error: "not found" }, 404);

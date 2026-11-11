@@ -53,6 +53,7 @@ class Renderer {
   void toast(const App& app);
   void particles();
   void home(const App& app);
+  void soundControls(const App& app);
   void recording(const App& app);
   void incoming(const App& app);
   void player(const App& app);

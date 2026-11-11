@@ -18,6 +18,8 @@ SendState fromAck(AckState a) {
     default: return SendState::Seen;
   }
 }
+// pressedRow markers for home-screen controls held by the finger
+const int kRowVolume = -5, kRowMute = -6;
 const char* kNoMessages = "A\xC3\xBAn no hay mensajes";        // Aún no hay mensajes
 const char* kHoldToRecord = "Mant\xC3\xA9n presionado para grabar";  // Mantén presionado...
 }  // namespace
@@ -92,6 +94,32 @@ int App::wifiPages() const {
 bool App::inButton(int x, int y) {
   int dx = x - kBtnX, dy = y - kBtnY;
   return dx * dx + dy * dy <= kBtnHitR * kBtnHitR;
+}
+
+bool App::inMuteButton(int x, int y) {
+  int dx = x - kMuteBtnX, dy = y - kMuteBtnY;
+  return dx * dx + dy * dy <= kMuteBtnHitR * kMuteBtnHitR;
+}
+
+bool App::inVolume(int x, int y) {
+  return x >= kVolHitX0 && x < kVolHitX1 && y >= kVolHitY0 && y < kVolHitY1;
+}
+
+// Sets the volume from a finger at height y on the slider. Raising it while muted unmutes.
+void App::dragVolume(int y) {
+  int span = kVolY1 - kVolY0;
+  int d = kVolY1 - y;
+  if (d < 0) d = 0;
+  if (d > span) d = span;
+  int level = (d * kVolumeSteps + span / 2) / span;
+  if (level == vm_.volume) return;
+  vm_.volume = level;
+  emit(EffectType::SetVolume, static_cast<uint8_t>(level));
+  if (vm_.muted && level > 0) {
+    vm_.muted = false;
+    emit(EffectType::SetMute, 0);
+  }
+  emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
 }
 
 int App::inboxRowAt(int x, int y) const {
@@ -357,6 +385,13 @@ void App::onButton(Btn b, uint32_t now) {
 
 void App::onTouch(Touch phase, int x, int y, uint32_t now) {
   now = mono(now);
+  if (phase == Touch::Move) {  // only the volume slider follows a dragging finger
+    if (!vm_.asleep && vm_.screen == Screen::Home && vm_.pressedRow == kRowVolume) {
+      lastActivityMs_ = now;
+      dragVolume(y);
+    }
+    return;
+  }
   if (vm_.asleep) {  // first touch only turns the screen on; its release is ignored too
     if (phase == Touch::Down) { wake(now); swallowTouchUp_ = true; }
     return;
@@ -368,8 +403,15 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
   lastActivityMs_ = now;
   switch (vm_.screen) {
     case Screen::Home:
-      if (x >= kMuteX0 && x < kMuteX1 && y < kMuteY1) {
-        if (phase != Touch::Up) break;
+      // A new press decides by position; a release belongs to whatever the press grabbed.
+      if (phase == Touch::Down ? inVolume(x, y) : vm_.pressedRow == kRowVolume) {
+        if (phase == Touch::Up) { vm_.pressedRow = -1; break; }
+        vm_.pressedRow = kRowVolume;
+        dragVolume(y);
+      } else if (inMuteButton(x, y)) {
+        if (phase == Touch::Down) { vm_.pressedRow = kRowMute; break; }
+        if (vm_.pressedRow != kRowMute) break;
+        vm_.pressedRow = -1;
         vm_.muted = !vm_.muted;
         emit(EffectType::SetMute, vm_.muted ? 1 : 0);
         emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));

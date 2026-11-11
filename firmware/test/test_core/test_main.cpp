@@ -521,23 +521,60 @@ void test_ask_conversation_follow_ups_and_scrolling() {
   TEST_ASSERT_TRUE(app.view().askSession != session);
 }
 
-void test_mute_toggles_from_the_speaker_icon() {
+void test_mute_toggles_from_the_speaker_button() {
   App app = makeApp(14);
   drain(app);
-  app.onTouch(Touch::Down, 230, 10, 100);
+  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 100);
   TEST_ASSERT_FALSE(app.view().muted);           // acts on release
-  app.onTouch(Touch::Up, 230, 10, 150);
+  app.onTouch(Touch::Up, kMuteBtnX + 5, kMuteBtnY, 150);
   auto fx = drain(app);
   TEST_ASSERT_TRUE(app.view().muted);
   TEST_ASSERT_TRUE(has(fx, EffectType::SetMute, 1));
   TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
-  app.onTouch(Touch::Down, 230, 10, 300);
-  app.onTouch(Touch::Up, 230, 10, 350);
+  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 300);
+  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 350);
   TEST_ASSERT_FALSE(app.view().muted);
   TEST_ASSERT_TRUE(has(drain(app), EffectType::SetMute, 0));
+  // A release that started elsewhere (e.g. on the mic) does not toggle
+  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 400);
+  TEST_ASSERT_FALSE(app.view().muted);
   app.setMuted(true);
   TEST_ASSERT_TRUE(app.view().muted);
   TEST_ASSERT_TRUE(drain(app).empty());           // restoring at boot emits nothing
+}
+
+void test_volume_slider_drags_and_unmutes() {
+  App app = makeApp(15);
+  drain(app);
+  TEST_ASSERT_EQUAL(kVolumeDefault, app.view().volume);
+  app.onTouch(Touch::Down, kVolX, kVolY0, 100);          // top of the track = loudest
+  auto fx = drain(app);
+  TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);
+  TEST_ASSERT_TRUE(has(fx, EffectType::SetVolume, kVolumeSteps));
+  TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
+  app.onTouch(Touch::Move, 150, kVolY1 + 40, 120);       // the drag keeps control past the box
+  TEST_ASSERT_EQUAL(0, app.view().volume);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::SetVolume, 0));
+  app.onTouch(Touch::Move, 150, kVolY1 + 50, 130);       // same level: nothing emitted
+  TEST_ASSERT_TRUE(drain(app).empty());
+  app.onTouch(Touch::Up, 150, kVolY1, 140);
+  app.onTouch(Touch::Move, kVolX, kVolY0, 150);          // released: moves are ignored
+  TEST_ASSERT_EQUAL(0, app.view().volume);
+
+  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 200);
+  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 210);
+  TEST_ASSERT_TRUE(app.view().muted);
+  drain(app);
+  app.onTouch(Touch::Down, kVolX, (kVolY0 + kVolY1) / 2, 300);  // raising the volume unmutes
+  fx = drain(app);
+  TEST_ASSERT_EQUAL(5, app.view().volume);
+  TEST_ASSERT_FALSE(app.view().muted);
+  TEST_ASSERT_TRUE(has(fx, EffectType::SetMute, 0));
+  app.onTouch(Touch::Up, kVolX, (kVolY0 + kVolY1) / 2, 310);
+
+  app.setVolume(42);
+  TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);    // clamped on restore
+  TEST_ASSERT_TRUE(drain(app).empty());
 }
 
 void test_ask_times_out() {
@@ -1165,7 +1202,8 @@ int main(int, char**) {
   RUN_TEST(test_ask_flow_records_thinks_and_speaks);
   RUN_TEST(test_ask_times_out);
   RUN_TEST(test_ask_conversation_follow_ups_and_scrolling);
-  RUN_TEST(test_mute_toggles_from_the_speaker_icon);
+  RUN_TEST(test_mute_toggles_from_the_speaker_button);
+  RUN_TEST(test_volume_slider_drags_and_unmutes);
   RUN_TEST(test_ai_hidden_when_disabled_or_bedtime);
   RUN_TEST(test_kill_switch_closes_the_ai_screen);
   RUN_TEST(test_wifi_setup_on_device);
