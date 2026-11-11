@@ -22,7 +22,18 @@ class Renderer {
   bool begin();
   void draw(const App& app);
 
+ public:
+  // Layout of the Chispa conversation from the last frame (see askChat).
+  int askLines() const { return askLines_; }
+  int askVisible() const { return askVisible_; }
+  int askLastStart() const { return askLastStart_; }
+  // The last frame (320x240, 16-bit), for the serial "shot" test command.
+  const uint8_t* frame() { return static_cast<const uint8_t*>(canvas_.getBuffer()); }
+
  private:
+  bool askConversation(const ViewModel& v);
+  void askChat(const App& app);
+  int askLines_ = 0, askVisible_ = 1, askLastStart_ = 0;
   // lowres primitives
   void rect(int x, int y, int w, int h, char k);
   void circle(int cx, int cy, int r, char k);

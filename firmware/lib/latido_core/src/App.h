@@ -37,13 +37,15 @@ enum class EffectType : uint8_t {
   Persist,     // save inbox + coupons
   Brightness,  // arg: 0..255
   StartRec,    // arg: RecPurpose
-  StopRec,     // arg: RecPurpose, a: message id ("" = discard the recording / stop streaming)
+  StopRec,     // arg: RecPurpose, a: message id ("" = discard the recording / stop streaming),
+               //   b: for questions, the conversation id (follow-ups share it)
   Fetch,       // a: blob id to download ahead of time
   Play,        // a: blob id
   StopPlay,
   ScanWifi,
   JoinWifi,    // a: ssid, b: password
   SaveWifi,    // a: ssid, b: password
+  SetMute,     // arg: 1 = all sound off, 0 = on (main.cpp applies and remembers it)
 };
 enum class VibPattern : uint8_t { Heartbeat, Tap, Strong };
 enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback };
@@ -156,6 +158,14 @@ struct ViewModel {
   std::string askId;
   std::string question;
   std::string answer;
+  // The conversation since the Ask screen opened; follow-up questions share askSession.
+  struct AskTurn { std::string q, a; bool failed = false; };
+  std::vector<AskTurn> askLog;
+  std::string askSession;
+  // Scrolling the conversation, in wrapped lines (the renderer reports the layout).
+  int askTop = 0;             // first visible line
+  bool askScrollManual = false;
+  int askLines = 0, askVisible = 0, askLastStart = 0;
 
   // Wi-Fi
   std::vector<WifiNet> networks;
@@ -187,6 +197,9 @@ struct ViewModel {
   // Display sleep: main.cpp turns the panel off and stops drawing while true.
   // The network stays up, so messages still arrive and can wake the screen.
   bool asleep = false;
+
+  // All sound off (vibration stays). Toggled from the speaker icon on the home screen.
+  bool muted = false;
 };
 
 class App {
@@ -204,6 +217,11 @@ class App {
   void onPeerLevel(float level) { vm_.peerLevel = level; }
   void onUploadDone(const std::string& id, bool ok, uint32_t now);
   void onPlayProgress(float p);
+  // The renderer's layout of the Ask conversation: total wrapped lines, lines that
+  // fit on screen, and the line where the newest question starts.
+  void setAskLayout(int lines, int visible, int lastStart);
+  // Restores the saved mute setting at boot (no effect emitted).
+  void setMuted(bool m) { vm_.muted = m; }
   void onPlayDone(bool ok, uint32_t now);
   void onAskResult(const std::string& id, bool ok, const std::string& question,
                    const std::string& answer, uint32_t now);
@@ -247,6 +265,8 @@ class App {
   // worker callbacks) and can arrive slightly out of order. Every entry point
   // clamps through here so elapsed-time checks never see time run backwards.
   uint32_t mono(uint32_t now);
+  void updateAskScroll();
+  static const size_t kAskTurnsKept = 6;
   uint32_t clockMs_ = 0;
   bool clockSet_ = false;
   void go(Screen s, uint32_t now);

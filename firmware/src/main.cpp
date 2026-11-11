@@ -51,7 +51,7 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.5.5";
+static const char* kFwVersion = "0.6.0";
 
 namespace {
 
@@ -162,6 +162,7 @@ struct Job {
   JobType type;
   std::string id;
   std::vector<uint8_t> body;
+  std::string session;  // Ask: conversation id, so follow-up questions keep their context
 };
 struct Result {
   JobType type;
@@ -233,7 +234,7 @@ void netTask(void*) {
           break;
         }
         case JobType::Ask: {
-          HttpResult r = http("POST", "/ask", &j->body);
+          HttpResult r = http("POST", "/ask", &j->body, "X-Ask-Session", String(j->session.c_str()));
           res->ok = r.status == 200 && !r.body.empty();
           res->question = r.xQuestion.c_str();
           res->answer = r.xAnswer.c_str();
@@ -321,6 +322,11 @@ void cachePut(const std::string& id, std::vector<uint8_t>&& data) {
     cacheOrder.erase(cacheOrder.begin());
   }
 }
+
+// Mute is a speaker volume of zero: one switch silences chimes, voice notes,
+// calls and Chispa alike. Vibration is untouched, so messages are still felt.
+const uint8_t kVolume = 140;
+void applyMute(bool muted) { M5.Speaker.setVolume(muted ? 0 : kVolume); }
 
 void stopAllAudio() {
   if (mp3 && mp3->isRunning()) mp3->stop();
@@ -732,6 +738,13 @@ void runEffects(uint32_t now) {
   Effect e;
   while (app->popEffect(e)) {
     switch (e.type) {
+      case EffectType::SetMute:
+        applyMute(e.arg != 0);
+        prefs.begin("latido", false);
+        prefs.putBool("muted", e.arg != 0);
+        prefs.end();
+        LOGF("sound %s", e.arg ? "muted" : "on");
+        break;
       case EffectType::SendFrame:
         if (e.frame.find("\"t\":\"call\"") != std::string::npos) LOGF("ws > %s", e.frame.c_str());
         ws.sendTXT(e.frame.c_str());
@@ -754,7 +767,7 @@ void runEffects(uint32_t now) {
         if (static_cast<RecPurpose>(e.arg) == RecPurpose::Note) {
           uploads.push_back({e.a, data, 0});
         } else {
-          post(new Job{JobType::Ask, e.a, std::move(data)});
+          post(new Job{JobType::Ask, e.a, std::move(data), e.b});
         }
         break;
       }
@@ -815,7 +828,13 @@ void handleResults(uint32_t now) {
         break;
       case JobType::Ask:
         app->onAskResult(r->id, r->ok, r->question, r->answer, now);
-        if (r->ok) playMp3(std::move(r->body));
+        if (r->ok) {
+          // The relay answers in the voice-note format (LAD1); MP3 is only a fallback.
+          bool lad1 = r->body.size() >= 4 && !memcmp(r->body.data(), "LAD1", 4);
+          LOGF("ask answer: %u bytes, %s", static_cast<unsigned>(r->body.size()), lad1 ? "LAD1" : "MP3");
+          if (lad1) playVoice(r->body);
+          else playMp3(std::move(r->body));
+        }
         break;
       case JobType::OtaCheck:
         if (r->ok) {
@@ -839,9 +858,42 @@ int minuteIn(const char* tz) {
   return localMinuteOfDay(static_cast<int64_t>(now), tz);  // pure: never touches TZ (setenv leaks)
 }
 
+// Prints the last drawn frame for the serial "shot" test command: run-length
+// encoded RGB565 (count-1, hi, lo per run), base64, in "S:" lines between
+// "SHOT begin" / "SHOT end". The UI is mostly flat colour, so it stays small.
+void dumpScreen() {
+  static const char* b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const uint8_t* p = renderer->frame();
+  if (!p) return;
+  const size_t px = 320 * 240;
+  std::vector<uint8_t> rle;
+  for (size_t i = 0; i < px;) {
+    size_t run = 1;
+    while (i + run < px && run < 256 && p[2 * (i + run)] == p[2 * i] && p[2 * (i + run) + 1] == p[2 * i + 1]) ++run;
+    rle.push_back(static_cast<uint8_t>(run - 1));
+    rle.push_back(p[2 * i]);
+    rle.push_back(p[2 * i + 1]);
+    i += run;
+  }
+  Serial.printf("SHOT begin 320 240 rle %u\n", static_cast<unsigned>(rle.size()));
+  char out[100] = {'S', ':'};
+  for (size_t i = 0; i < rle.size();) {  // rle.size() is a multiple of 3
+    size_t k = 2;
+    for (int g = 0; g < 24 && i < rle.size(); ++g, i += 3) {
+      uint32_t v = (rle[i] << 16) | (rle[i + 1] << 8) | rle[i + 2];
+      out[k++] = b64[(v >> 18) & 63]; out[k++] = b64[(v >> 12) & 63];
+      out[k++] = b64[(v >> 6) & 63]; out[k++] = b64[v & 63];
+    }
+    out[k] = 0;
+    Serial.println(out);
+  }
+  Serial.println("SHOT end");
+}
+
 // Test hook over USB serial, so flows can be driven from a computer:
 //   "a" / "b" / "c"          click a front button
 //   "down X Y" / "up X Y"    touch the screen at panel coordinates (320x240)
+//   "shot"                   dump the current frame (see dumpScreen)
 void readSerialCommands(uint32_t now) {
   static char line[32];
   static size_t len = 0;
@@ -858,6 +910,7 @@ void readSerialCommands(uint32_t now) {
     if (!strcmp(line, "a")) app->onButton(Btn::A, now);
     else if (!strcmp(line, "b")) app->onButton(Btn::B, now);
     else if (!strcmp(line, "c")) app->onButton(Btn::C, now);
+    else if (!strcmp(line, "shot")) { dumpScreen(); continue; }
     else if (sscanf(line, "down %d %d", &x, &y) == 2) app->onTouch(Touch::Down, x, y, now);
     else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
@@ -996,7 +1049,7 @@ void setup() {
     else if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) LOGF("wifi disconnected, reason %d", info.wifi_sta_disconnected.reason);
   });
   M5.Display.setBrightness(160);
-  M5.Speaker.setVolume(140);
+  M5.Speaker.setVolume(kVolume);
 
   AppConfig ac;
   ac.role = LATIDO_ROLE;
@@ -1017,7 +1070,10 @@ void setup() {
 
   prefs.begin("latido", true);
   app->loadInbox(prefs.getString("inbox", "").c_str());
+  bool muted = prefs.getBool("muted", false);
   prefs.end();
+  app->setMuted(muted);
+  applyMute(muted);
 
   jobs = xQueueCreate(8, sizeof(Job*));
   results = xQueueCreate(8, sizeof(Result*));
@@ -1094,6 +1150,8 @@ void loop() {
   if (!displayAsleep && now - lastFrame >= (mp3 ? 120 : kFrameMs)) {
     lastFrame = now;
     renderer->draw(*app);
+    if (app->view().screen == Screen::Ask)
+      app->setAskLayout(renderer->askLines(), renderer->askVisible(), renderer->askLastStart());
   }
   // Asleep, nothing needs 1 ms latency: a longer yield lets the idle task halt the CPU.
   delay(displayAsleep ? 20 : 1);

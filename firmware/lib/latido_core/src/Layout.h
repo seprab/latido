@@ -24,6 +24,14 @@ static const int kInboxRows = 4;
 static const int kWifiRowH = 36;
 static const int kWifiRows = 5;
 
+// Speaker icon in the status bar on the home screen (tap: mute / unmute everything).
+// Drawn at logical x 112..122; the hit area is generous for small fingers.
+static const int kMuteX0 = 196, kMuteX1 = 264, kMuteY1 = 30;
+
+// Chispa conversation view: text area between the status bar and the hint row
+static const int kAskTextTop = 30;
+static const int kAskTextBottom = 214;
+
 // Recording limits (ms)
 static const unsigned kMinRecMs = 700;
 static const unsigned kMaxNoteMs = 30000;

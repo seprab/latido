@@ -266,6 +266,10 @@ void Renderer::hud(const App& app) {
     text(b, x + 7, 2, 'a');
   }
   if (v.bond.enabled && v.bond.known) rect(0, 10, 160 * v.bond.fuel / 100, 1, '4');  // shared fuel
+  // Speaker: tap it on the home screen to mute or unmute everything.
+  rect(112, 4, 2, 3, '7'); rect(114, 3, 1, 5, '7'); rect(115, 2, 1, 7, '7');
+  if (v.muted) { line(117, 3, 121, 7, '3'); line(121, 3, 117, 7, '3'); }
+  else { rect(117, 4, 1, 3, 'a'); rect(119, 3, 1, 5, 'a'); }
   if (v.connected) {
     for (int i = 0; i < 3; ++i) rect(128 + i * 3, 8 - (i + 1) * 2, 2, (i + 1) * 2, '7');
   } else {
@@ -436,6 +440,11 @@ void Renderer::ask(const App& app) {
   const ViewModel& v = app.view();
   uint32_t t = v.nowMs;
   AskPhase ph = v.askPhase;
+  if (askConversation(v)) {  // the chat fills the screen (drawn in overlay); only the button labels here
+    bool scroll = askLines_ > askVisible_;
+    hints(scroll ? "SUBIR" : "", "SALIR", scroll ? "BAJAR" : "");
+    return;
+  }
   int bob = static_cast<int>(std::lround(std::sin(t / 400.f) * 2)), rx = 56, ry = 12 + bob, s = 3;
   if (ph == AskPhase::Thinking && (t / 150) % 2) sprite(art::kSpark, rx + 22, ry - 5);
   sprite(art::kRobot, rx, ry, s);
@@ -705,6 +714,65 @@ void Renderer::updating(const App& app) {
 
 // ---------------------------------------------------------------- full-res overlays
 
+bool Renderer::askConversation(const ViewModel& v) {
+  return !v.askLog.empty() || v.askPhase == AskPhase::Speaking || v.askPhase == AskPhase::Answer ||
+         v.askPhase == AskPhase::Error;
+}
+
+// The conversation with Chispa: every question and answer since the screen opened,
+// in rows of equal height between the status bar and the button labels. The App
+// owns the scroll position (askTop); this reports the layout back through
+// askLines()/askVisible()/askLastStart() so it can follow the voice and clamp.
+void Renderer::askChat(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t t = v.nowMs;
+  auto measure = [this](const std::string& s) { return static_cast<int>(canvas_.textWidth(s.c_str())); };
+  struct Row { std::string s; const lgfx::IFont* f; char k; };
+  std::vector<Row> rows;
+  const int textW = 272;
+  int lastStart = 0;
+  auto add = [&](const std::string& s, const lgfx::IFont* f, char k) {
+    canvas_.setFont(f);
+    for (auto& l : wrapText(foldForDisplay(s, false), textW, measure)) rows.push_back({l, f, k});
+  };
+  for (size_t i = 0; i < v.askLog.size(); ++i) {
+    if (i) rows.push_back({"", kSmall, 'a'});  // gap between turns
+    lastStart = static_cast<int>(rows.size());
+    const auto& turn = v.askLog[i];
+    add("T\xC3\xBA: " + (turn.q.empty() ? std::string("...") : turn.q), kSmall, 'a');
+    add(turn.a, kBody, turn.failed ? '3' : 'b');
+  }
+  if (v.askPhase == AskPhase::Recording || v.askPhase == AskPhase::Thinking) {
+    rows.push_back({"", kSmall, 'a'});
+    lastStart = static_cast<int>(rows.size());
+    rows.push_back({v.askPhase == AskPhase::Recording ? "Te escucho..." : "Pensando" + std::string((t / 300) % 4, '.'),
+                    kSmall, v.askPhase == AskPhase::Recording ? '4' : '8'});
+  } else if (v.askPhase == AskPhase::Answer || v.askPhase == AskPhase::Error) {
+    rows.push_back({"", kSmall, 'a'});
+    rows.push_back({"Mant\xC3\xA9n la pantalla para preguntar m\xC3\xA1s", kSmall, 'a'});
+  }
+
+  const int top = kAskTextTop, rowH = 19;
+  const int visible = (kAskTextBottom - top) / rowH;
+  askLines_ = static_cast<int>(rows.size());
+  askVisible_ = visible;
+  askLastStart_ = lastStart;
+
+  canvas_.fillRoundRect(6, top - 4, 308, kAskTextBottom - top + 8, 10, col('7'));
+  for (int i = 0; i < visible; ++i) {
+    int r = v.askTop + i;
+    if (r < 0 || r >= askLines_) continue;
+    const Row& row = rows[static_cast<size_t>(r)];
+    if (!row.s.empty()) hiText(row.s, 18, top + i * rowH + rowH / 2, row.f, row.k);
+  }
+  if (askLines_ > visible) {  // scrollbar
+    int trackH = kAskTextBottom - top, barH = std::max(12, trackH * visible / askLines_);
+    int barY = top + (trackH - barH) * v.askTop / std::max(1, askLines_ - visible);
+    canvas_.fillRoundRect(304, top, 4, trackH, 2, col('a'));
+    canvas_.fillRoundRect(304, barY, 4, barH, 2, col('2'));
+  }
+}
+
 void Renderer::overlay(const App& app) {
   const ViewModel& v = app.view();
   uint32_t t = v.nowMs;
@@ -717,24 +785,7 @@ void Renderer::overlay(const App& app) {
     for (size_t i = 0; i < lines.size() && i < 2; ++i) hiText(lines[i], 160, 138 + static_cast<int>(i) * 20, kBody, 'b', 1);
   }
 
-  if (v.screen == Screen::Ask && (v.askPhase == AskPhase::Speaking || v.askPhase == AskPhase::Answer || v.askPhase == AskPhase::Error)) {
-    canvas_.fillRoundRect(10, 132, 300, 88, 12, col('7'));
-    canvas_.fillTriangle(150, 132, 160, 120, 170, 132, col('7'));
-    int y = 152;
-    if (!v.question.empty()) {
-      std::string q = "T\xC3\xBA: " + v.question;
-      canvas_.setFont(kSmall);
-      auto ql = wrapText(foldForDisplay(q, false), 276, measure);
-      if (!ql.empty()) hiText(ql[0], 22, 146, kSmall, 'a');
-      y = 166;
-    }
-    canvas_.setFont(kBody);
-    auto lines = wrapText(foldForDisplay(v.answer, false), 276, measure);
-    size_t shown = 3, scroll = 0;
-    if (lines.size() > shown) scroll = std::min(lines.size() - shown, static_cast<size_t>((t - v.askPhaseMs) / 2600));
-    for (size_t i = 0; i < shown && scroll + i < lines.size(); ++i) hiText(lines[scroll + i], 22, y + static_cast<int>(i) * 19, kBody, 'b');
-    if (v.askPhase != AskPhase::Speaking) hiText("Mant\xC3\xA9n para otra pregunta", 160, 230, kSmall, 'a', 1);
-  }
+  if (v.screen == Screen::Ask && askConversation(v)) askChat(app);
 
   if (v.screen == Screen::WifiList && !v.scanning) {
     for (int r = 0; r < kWifiRows; ++r) {

@@ -211,7 +211,8 @@ void App::stopRecording(uint32_t now) {
     return;
   }
   std::string id = newId();
-  emit(EffectType::StopRec, static_cast<uint8_t>(vm_.recPurpose), id);
+  emit(EffectType::StopRec, static_cast<uint8_t>(vm_.recPurpose), id,
+       vm_.recPurpose == RecPurpose::Ask ? vm_.askSession : std::string());
   if (vm_.recPurpose == RecPurpose::Note) {
     SendFx s;
     s.startMs = now;
@@ -269,6 +270,10 @@ void App::onButton(Btn b, uint32_t now) {
         if (!vm_.connected) { toast("Sin conexi\xC3\xB3n", now); return; }        // conexión
         vm_.askPhase = AskPhase::Idle;
         vm_.askPhaseMs = now;
+        vm_.askLog.clear();
+        vm_.askSession = newId();
+        vm_.askTop = 0;
+        vm_.askScrollManual = false;
         go(Screen::Ask, now);
       }
       break;
@@ -288,7 +293,13 @@ void App::onButton(Btn b, uint32_t now) {
       leavePlayer(now);
       break;
     case Screen::Ask:
-      if (b != Btn::B) return;
+      if (b == Btn::A || b == Btn::C) {  // scroll the conversation
+        if (vm_.askLines <= vm_.askVisible) return;
+        vm_.askScrollManual = true;
+        vm_.askTop += b == Btn::A ? -2 : 2;
+        updateAskScroll();
+        return;
+      }
       if (vm_.askPhase == AskPhase::Recording) cancelRecording(now);
       if (vm_.askPhase == AskPhase::Speaking) emit(EffectType::StopPlay);
       vm_.askPhase = AskPhase::Idle;
@@ -357,7 +368,13 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
   lastActivityMs_ = now;
   switch (vm_.screen) {
     case Screen::Home:
-      if (phase == Touch::Down && inButton(x, y)) {
+      if (x >= kMuteX0 && x < kMuteX1 && y < kMuteY1) {
+        if (phase != Touch::Up) break;
+        vm_.muted = !vm_.muted;
+        emit(EffectType::SetMute, vm_.muted ? 1 : 0);
+        emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+        toast(vm_.muted ? "Sonido apagado" : "Sonido encendido", now);
+      } else if (phase == Touch::Down && inButton(x, y)) {
         startRecording(RecPurpose::Note, now);
       } else if (vm_.bond.enabled && inStrip(x, y)) {
         if (phase == Touch::Down) { vm_.pressedRow = -2; break; }
@@ -407,9 +424,12 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
       if (phase == Touch::Up) leavePlayer(now);
       break;
     case Screen::Ask:
-      if (phase == Touch::Down && inButton(x, y) &&
-          (vm_.askPhase == AskPhase::Idle || vm_.askPhase == AskPhase::Answer || vm_.askPhase == AskPhase::Error)) {
+      // First question: hold the big button. Follow-ups: hold anywhere on the conversation.
+      if (phase == Touch::Down &&
+          ((vm_.askPhase == AskPhase::Idle && inButton(x, y)) ||
+           vm_.askPhase == AskPhase::Answer || vm_.askPhase == AskPhase::Error)) {
         if (vm_.quiet || !vm_.aiEnabled) { go(Screen::Home, now); return; }
+        vm_.askScrollManual = false;
         startRecording(RecPurpose::Ask, now);
       } else if (phase == Touch::Up && vm_.askPhase == AskPhase::Recording) {
         stopRecording(now);
@@ -639,6 +659,7 @@ void App::leavePlayer(uint32_t now) {
 void App::onPlayProgress(float p) {
   vm_.playLoading = false;
   vm_.playProgress = p < 0.f ? 0.f : (p > 1.f ? 1.f : p);
+  if (vm_.screen == Screen::Ask) updateAskScroll();
 }
 
 void App::onPlayDone(bool ok, uint32_t now) {
@@ -859,11 +880,40 @@ void App::onAskResult(const std::string& id, bool ok, const std::string& questio
   vm_.askPhaseMs = now;
   if (ok) {
     vm_.askPhase = AskPhase::Speaking;  // main.cpp starts the spoken answer and reports progress
+    vm_.playProgress = 0.f;
   } else {
     vm_.askPhase = AskPhase::Error;
     if (vm_.answer.empty()) vm_.answer = "Algo fall\xC3\xB3. Intenta otra vez.";
     emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::Error));
   }
+  ViewModel::AskTurn turn;
+  turn.q = vm_.question;
+  turn.a = vm_.answer;
+  turn.failed = !ok;
+  vm_.askLog.push_back(turn);
+  if (vm_.askLog.size() > kAskTurnsKept) vm_.askLog.erase(vm_.askLog.begin());
+  vm_.askScrollManual = false;
+}
+
+void App::setAskLayout(int lines, int visible, int lastStart) {
+  vm_.askLines = lines < 0 ? 0 : lines;
+  vm_.askVisible = visible < 1 ? 1 : visible;
+  vm_.askLastStart = lastStart < 0 ? 0 : lastStart;
+  updateAskScroll();
+}
+
+// Unless the child scrolled by hand, keep the newest question at the top and,
+// while a long answer is spoken, follow it down in step with the voice.
+void App::updateAskScroll() {
+  int maxTop = vm_.askLines > vm_.askVisible ? vm_.askLines - vm_.askVisible : 0;
+  if (!vm_.askScrollManual) {
+    int top = vm_.askLastStart;
+    if (vm_.askPhase == AskPhase::Speaking && maxTop > top)
+      top += static_cast<int>(vm_.playProgress * static_cast<float>(maxTop - top) + 0.5f);
+    vm_.askTop = top;
+  }
+  if (vm_.askTop > maxTop) vm_.askTop = maxTop;
+  if (vm_.askTop < 0) vm_.askTop = 0;
 }
 
 // ================================================================ Wi-Fi & updates

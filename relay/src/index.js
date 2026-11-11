@@ -4,13 +4,13 @@
 //   GET  /ws                 WebSocket: messages, acks, presence, AI config, live calls (binary audio)
 //   POST /voice              upload a voice note (LAD1 ADPCM body, X-Id header)
 //   GET  /voice/<id>         download a voice note
-//   POST /ask                ask the AI (LAD1 body) -> spoken MP3 answer
+//   POST /ask                ask the AI (LAD1 body) -> spoken answer (LAD1)
 //   GET  /fw/<role>.json|bin over-the-air updates
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
 //   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
 //   GET|POST /bond, POST /bond/reroll, POST /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
 import { chatText, isValidId, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
-import { adpcmDecode, adpcmInfo, pcmToWav } from "./adpcm.js";
+import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, wavToVoicePcm } from "./adpcm.js";
 import { PHONE_PAGE } from "./generated/phone_page.js";
 
 const MAX_NOTE_MS = 60000;
@@ -68,6 +68,11 @@ async function toBytes(r) {
   throw new Error("unexpected audio output");
 }
 
+// Earlier turns of the same conversation, so "¿y por qué?" makes sense.
+function historyMessages(history) {
+  return history.flatMap((t) => [{ role: "user", content: t.q }, { role: "assistant", content: t.a }]);
+}
+
 function aiDeps(env) {
   return {
     transcribe: async (wav) => {
@@ -75,7 +80,7 @@ function aiDeps(env) {
       for (let i = 0; i < wav.length; i += 0x8000) bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
       return (await env.AI.run(MODELS.stt, { audio: btoa(bin), language: "es" })).text || "";
     },
-    chat: async (system, question) => {
+    chat: async (system, question, history = []) => {
       if (env.ANTHROPIC_API_KEY) {
         const res = await fetch("https://api.anthropic.com/v1/messages", {
           method: "POST",
@@ -88,7 +93,7 @@ function aiDeps(env) {
             model: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
             max_tokens: 300,
             system,
-            messages: [{ role: "user", content: question }],
+            messages: [...historyMessages(history), { role: "user", content: question }],
           }),
         });
         if (!res.ok) throw new Error(`anthropic ${res.status}`);
@@ -96,7 +101,7 @@ function aiDeps(env) {
         return data.content.filter((c) => c.type === "text").map((c) => c.text).join(" ");
       }
       const r = await env.AI.run(env.CHAT_MODEL || MODELS.chat, {
-        messages: [{ role: "system", content: system }, { role: "user", content: question }],
+        messages: [{ role: "system", content: system }, ...historyMessages(history), { role: "user", content: question }],
         max_tokens: 300,
       });
       return chatText(r);
@@ -106,7 +111,15 @@ function aiDeps(env) {
       if (answer !== undefined) messages.push({ role: "assistant", content: answer });
       return parseGuard(await env.AI.run(MODELS.guard, { messages }));
     },
-    speak: async (text) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "mp3" })),
+    // Devices get the answer in their own voice-note format (LAD1 ADPCM, 16 kHz):
+    // the same path that plays voice notes, with no MP3 decoder on the device.
+    speak: async (text) => {
+      const wav = await toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "linear16", container: "wav", sample_rate: 16000 }));
+      const v = wavToVoicePcm(wav);
+      if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
+      return adpcmEncode(v.pcm);
+    },
+    speakMp3: async (text) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "mp3" })),
     log: (m) => console.log(m),
   };
 }
@@ -114,7 +127,7 @@ function aiDeps(env) {
 function audioResponse(audio, status, question, answer) {
   return new Response(audio, {
     headers: {
-      "content-type": "audio/mpeg",
+      "content-type": "application/x-latido-lad1",
       "x-status": status,
       "x-question": encodeURIComponent(question || ""),
       "x-answer": encodeURIComponent(answer || ""),
@@ -191,7 +204,11 @@ export class Pair {
       case "/wifi": return reply(await this.core.pushWifi(await body()));
       case "/settings":
         return request.method === "POST" ? reply(await this.core.setSettings(await body())) : json(await this.core.settings());
-      case "/ai-check": return json({ ...(await this.core.aiCheck(role)), settings: await this.core.settings() });
+      case "/ai-check": {
+        const { session } = await body();
+        return json({ ...(await this.core.aiCheck(role)), settings: await this.core.settings(),
+          history: await this.core.askHistory(role, session) });
+      }
       case "/bond":
         return request.method === "POST" ? reply(await this.core.setBond(await body())) : json(await this.core.bondStatus());
       case "/bond-reroll": return reply(await this.core.rerollNext());
@@ -200,7 +217,12 @@ export class Pair {
       case "/pool-update": { const b = await body(); return reply(await this.core.updatePoolItem(b.id, b)); }
       case "/pool-delete": { const b = await body(); return reply(await this.core.deletePoolItem(b.id)); }
       case "/ai-log":
-        if (request.method === "POST") { await this.core.aiLog(await body()); return json({ ok: true }); }
+        if (request.method === "POST") {
+          const { session, ...entry } = await body();
+          await this.core.aiLog(entry);
+          if (entry.status === "ok") await this.core.rememberAsk(role, session, entry.q, entry.a);
+          return json({ ok: true });
+        }
         return json(await this.core.getAiLog());
     }
     return json({ error: "not found" }, 404);
@@ -285,7 +307,9 @@ export default {
     if (path === "/ask" && request.method === "POST") {
       if (!device) return json({ error: "devices only" }, 403);
       const deps = aiDeps(env);
-      const check = await (await toDO("/ai-check", { method: "POST", role: who })).json();
+      const sid = request.headers.get("x-ask-session") || "";
+      const session = /^[A-Za-z0-9_-]{1,32}$/.test(sid) ? sid : "";  // follow-ups share it
+      const check = await (await toDO("/ai-check", { method: "POST", role: who, body: { session } })).json();
       if (!check.ok) {
         const answer = SPOKEN[check.reason] || SPOKEN.off;
         return audioResponse(await deps.speak(answer), check.reason, "", answer);
@@ -294,8 +318,8 @@ export default {
       const info = adpcmInfo(bytes);
       if (!info || info.ms > MAX_ASK_MS) return json({ error: "body must be a LAD1 recording up to 15 s" }, 400);
       const { pcm, rate } = adpcmDecode(bytes);
-      const r = await runAsk(deps, { wav: pcmToWav(pcm, rate), name: check.settings.ai_name });
-      await toDO("/ai-log", { method: "POST", role: who, body: { role: who, status: r.status, q: r.question, a: r.answer } });
+      const r = await runAsk(deps, { wav: pcmToWav(pcm, rate), name: check.settings.ai_name, history: check.history || [] });
+      await toDO("/ai-log", { method: "POST", role: who, body: { role: who, status: r.status, q: r.question, a: r.answer, session } });
       if (!r.audio) return json({ error: "speech failed", status: r.status, answer: r.answer }, 502);
       return audioResponse(r.audio, r.status, r.question, r.answer);
     }
@@ -335,7 +359,7 @@ export default {
     if (path === "/tts" && request.method === "POST") {
       const { text } = await request.json().catch(() => ({}));
       if (typeof text !== "string" || !text.trim() || text.length > 400) return json({ error: "text must be 1-400 chars" }, 400);
-      const mp3 = await aiDeps(env).speak(text.trim());
+      const mp3 = await aiDeps(env).speakMp3(text.trim());
       return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
     }
     return json({ error: "not found" }, 404);

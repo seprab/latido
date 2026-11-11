@@ -477,6 +477,69 @@ void test_ask_flow_records_thinks_and_speaks() {
   TEST_ASSERT_TRUE(app.view().askPhase == AskPhase::Answer);
 }
 
+// Follow-up questions keep one conversation: same session id, every turn kept,
+// and the view scrolls with the voice unless the child scrolls by hand.
+void test_ask_conversation_follow_ups_and_scrolling() {
+  App app = makeApp(13);
+  app.onButton(Btn::C, 0);
+  std::string session = app.view().askSession;
+  TEST_ASSERT_FALSE(session.empty());
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 100);
+  app.onTouch(Touch::Up, kBtnX, kBtnY, 2000);
+  auto fx = drain(app);
+  const Effect* stop = findFx(fx, EffectType::StopRec);
+  TEST_ASSERT_EQUAL_STRING(session.c_str(), stop->b.c_str());
+  app.onAskResult(stop->a, true, "Q1", "A1", 3000);
+
+  app.setAskLayout(30, 8, 0);  // one long answer: 30 wrapped lines, 8 fit
+  app.onPlayProgress(0.f);
+  TEST_ASSERT_EQUAL_INT(0, app.view().askTop);
+  app.onPlayProgress(0.5f);
+  TEST_ASSERT_EQUAL_INT(11, app.view().askTop);  // follows the voice
+  app.onPlayDone(true, 9000);
+  app.onButton(Btn::A, 9100);                   // scroll up by hand
+  TEST_ASSERT_EQUAL_INT(9, app.view().askTop);
+  for (int i = 0; i < 20; ++i) app.onButton(Btn::C, 9200 + i);
+  TEST_ASSERT_EQUAL_INT(22, app.view().askTop); // clamped at the end
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Ask);
+
+  app.onTouch(Touch::Down, 40, 60, 10000);      // follow-up: hold anywhere
+  TEST_ASSERT_TRUE(app.view().askPhase == AskPhase::Recording);
+  app.onTouch(Touch::Up, 40, 60, 12000);
+  fx = drain(app);
+  stop = findFx(fx, EffectType::StopRec);
+  TEST_ASSERT_EQUAL_STRING(session.c_str(), stop->b.c_str());
+  app.onAskResult(stop->a, false, "Q2", "", 13000);
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(app.view().askLog.size()));
+  TEST_ASSERT_TRUE(app.view().askLog[1].failed);
+  app.setAskLayout(40, 8, 31);
+  TEST_ASSERT_EQUAL_INT(31, app.view().askTop);  // newest question on top again
+
+  app.onButton(Btn::B, 14000);
+  app.onButton(Btn::C, 15000);                   // a new visit starts a new conversation
+  TEST_ASSERT_TRUE(app.view().askLog.empty());
+  TEST_ASSERT_TRUE(app.view().askSession != session);
+}
+
+void test_mute_toggles_from_the_speaker_icon() {
+  App app = makeApp(14);
+  drain(app);
+  app.onTouch(Touch::Down, 230, 10, 100);
+  TEST_ASSERT_FALSE(app.view().muted);           // acts on release
+  app.onTouch(Touch::Up, 230, 10, 150);
+  auto fx = drain(app);
+  TEST_ASSERT_TRUE(app.view().muted);
+  TEST_ASSERT_TRUE(has(fx, EffectType::SetMute, 1));
+  TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
+  app.onTouch(Touch::Down, 230, 10, 300);
+  app.onTouch(Touch::Up, 230, 10, 350);
+  TEST_ASSERT_FALSE(app.view().muted);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::SetMute, 0));
+  app.setMuted(true);
+  TEST_ASSERT_TRUE(app.view().muted);
+  TEST_ASSERT_TRUE(drain(app).empty());           // restoring at boot emits nothing
+}
+
 void test_ask_times_out() {
   App app = makeApp(12);
   app.onButton(Btn::C, 0);
@@ -1101,6 +1164,8 @@ int main(int, char**) {
   RUN_TEST(test_duplicate_delivery_is_not_shown_twice);
   RUN_TEST(test_ask_flow_records_thinks_and_speaks);
   RUN_TEST(test_ask_times_out);
+  RUN_TEST(test_ask_conversation_follow_ups_and_scrolling);
+  RUN_TEST(test_mute_toggles_from_the_speaker_icon);
   RUN_TEST(test_ai_hidden_when_disabled_or_bedtime);
   RUN_TEST(test_kill_switch_closes_the_ai_screen);
   RUN_TEST(test_wifi_setup_on_device);

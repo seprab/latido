@@ -16,6 +16,8 @@ const ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
 export const CALL_ACTIONS = ["ring", "accept", "decline", "end", "talk", "listen", "floor_ok", "floor_busy", "taken", "offline", "busy"];
 const RING_STALE_MS = 60_000;
 const CALL_MAX_MS = 45 * 60_000;
+const ASK_CONTEXT_MS = 15 * 60_000;
+const ASK_CONTEXT_TURNS = 4;
 const CHUNK_MAX_BYTES = 10 + 800;
 const MAX_FIELDS = 16;
 
@@ -220,10 +222,10 @@ export function cleanForSpeech(text, max = 600) {
 
 // The full ask pipeline with every model call injected, so it can be tested
 // with fakes and run with Workers AI or Claude in production.
-// deps: { transcribe(wav) -> text, chat(system, question) -> text,
+// deps: { transcribe(wav) -> text, chat(system, question, history) -> text,
 //         guard(question, answer?) -> {safe}, speak(text) -> Uint8Array }
 // Fails closed: if a safety check can't run, the child hears a gentle redirect.
-export async function runAsk(deps, { wav, name }) {
+export async function runAsk(deps, { wav, name, history = [] }) {
   const log = deps.log || (() => {});
   const t0 = Date.now();
   let step = "transcribe";
@@ -242,7 +244,7 @@ export async function runAsk(deps, { wav, name }) {
         answer = SPOKEN.redirect;
       } else {
         step = "chat";
-        const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question));
+        const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question, history));
         if (!raw) throw new Error("empty answer");
         step = "guard answer";
         if (!(await deps.guard(question, raw)).safe) {
@@ -491,6 +493,22 @@ export class RelayCore {
     if (used >= s.daily_limit) return { ok: false, reason: "limit" };
     await this.store.put(key, used + 1);
     return { ok: true, remaining: s.daily_limit - used - 1 };
+  }
+
+  // Follow-up questions: the last few answered turns of one conversation (the
+  // device sends a conversation id). Only turns that passed both safety checks
+  // are kept, and a conversation goes stale after 15 minutes.
+  async askHistory(role, session) {
+    if (!session) return [];
+    const c = await this.store.get(`askctx:${role}`);
+    if (!c || c.session !== session || this.now() - c.at > ASK_CONTEXT_MS) return [];
+    return c.turns;
+  }
+
+  async rememberAsk(role, session, q, a) {
+    if (!session || !q || !a) return;
+    const turns = [...(await this.askHistory(role, session)), { q, a }].slice(-ASK_CONTEXT_TURNS);
+    await this.store.put(`askctx:${role}`, { session, at: this.now(), turns });
   }
 
   async aiLog(entry) {

@@ -322,3 +322,42 @@ test("a failed ask step is logged", async () => {
   assert.equal(r.status, "error");
   assert.ok(lines.some((l) => l.includes("chat") && l.includes("empty answer")));
 });
+
+test("spoken answers are converted from WAV to the device voice format", async () => {
+  const { pcmToWav, wavToVoicePcm, adpcmEncode, adpcmInfo } = await import("../src/adpcm.js");
+  const pcm = Int16Array.from({ length: 1600 }, (_, i) => Math.round(9000 * Math.sin(i / 5)));
+  const same = wavToVoicePcm(pcmToWav(pcm, 16000));
+  assert.deepEqual([...same.pcm], [...pcm]);
+  const at24k = wavToVoicePcm(pcmToWav(Int16Array.from({ length: 2400 }, (_, i) => Math.round(9000 * Math.sin(i / 8))), 24000));
+  assert.equal(at24k.pcm.length, 1600);  // 100 ms either way
+  assert.equal(adpcmInfo(adpcmEncode(at24k.pcm)).ms, 100);
+  assert.equal(wavToVoicePcm(new Uint8Array(10)), null);
+  assert.equal(wavToVoicePcm(new TextEncoder().encode("{\"error\":\"nope\"}".padEnd(60))), null);
+});
+
+test("follow-up questions get the earlier turns of the same conversation", async () => {
+  let t = Date.UTC(2026, 10, 20, 15);
+  const core = new RelayCore({ store: new MemoryStore(), now: () => t, transport: { send() { return false; }, sendBinary() { return false; }, isOnline: () => false } });
+  assert.deepEqual(await core.askHistory("hijo", "s1"), []);
+  await core.rememberAsk("hijo", "s1", "¿Por qué el cielo es azul?", "Por la luz del sol.");
+  await core.rememberAsk("hijo", "s1", "¿Y de noche?", "De noche no hay sol.");
+  assert.deepEqual((await core.askHistory("hijo", "s1")).map((x) => x.q), ["¿Por qué el cielo es azul?", "¿Y de noche?"]);
+  assert.deepEqual(await core.askHistory("hijo", "s2"), [], "another conversation starts fresh");
+  assert.deepEqual(await core.askHistory("papa", "s1"), [], "per device");
+  for (let i = 0; i < 6; i++) await core.rememberAsk("hijo", "s1", `q${i}`, `a${i}`);
+  assert.equal((await core.askHistory("hijo", "s1")).length, 4, "only the last few turns");
+  t += 16 * 60_000;
+  assert.deepEqual(await core.askHistory("hijo", "s1"), [], "stale after 15 minutes");
+
+  let seen = null;
+  const deps = {
+    transcribe: async () => "¿y por qué?",
+    guard: async () => ({ safe: true }),
+    chat: async (system, q, history) => { seen = history; return "Porque sí."; },
+    speak: async () => new Uint8Array([1]),
+  };
+  const history = [{ q: "¿Por qué el cielo es azul?", a: "Por la luz del sol." }];
+  const r = await runAsk(deps, { wav: null, name: "Chispa", history });
+  assert.equal(r.status, "ok");
+  assert.deepEqual(seen, history);
+});

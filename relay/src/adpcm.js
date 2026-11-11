@@ -91,6 +91,38 @@ export function pcmToWav(pcm, rate) {
   return out;
 }
 
+// A 16-bit PCM WAV (mono, or stereo mixed down) -> { pcm: Int16Array at 16 kHz }, or null.
+// Used to turn spoken answers into the devices' own voice-note format.
+export function wavToVoicePcm(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 44) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let fmt = null, data = null;
+  for (let o = 12; o + 8 <= bytes.length;) {
+    const id = tag(o);
+    let size = dv.getUint32(o + 4, true);
+    if (size > bytes.length - o - 8) size = bytes.length - o - 8;  // streamed WAVs may leave sizes unset
+    if (id === "fmt ") fmt = { format: dv.getUint16(o + 8, true), channels: dv.getUint16(o + 10, true), rate: dv.getUint32(o + 12, true), bits: dv.getUint16(o + 22, true) };
+    if (id === "data") { data = { off: o + 8, size }; break; }
+    o += 8 + size + (size & 1);
+  }
+  if (!fmt || !data || fmt.format !== 1 || fmt.bits !== 16 || fmt.channels < 1) return null;
+  const frames = Math.floor(data.size / (2 * fmt.channels));
+  if (fmt.rate === VOICE_RATE && fmt.channels === 1) {
+    const pcm = new Int16Array(frames);
+    for (let i = 0; i < frames; i++) pcm[i] = dv.getInt16(data.off + i * 2, true);
+    return { pcm };
+  }
+  const f = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let c = 0; c < fmt.channels; c++) sum += dv.getInt16(data.off + (i * fmt.channels + c) * 2, true);
+    f[i] = sum / fmt.channels / 32768;
+  }
+  return { pcm: toVoicePcm(f, fmt.rate) };
+}
+
 // Float32 audio at any rate -> Int16 at 16 kHz (browser recording / decoded TTS).
 export function toVoicePcm(float32, fromRate) {
   const ratio = fromRate / VOICE_RATE;

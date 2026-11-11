@@ -311,6 +311,38 @@ function pcmToWav(pcm, rate) {
   return out;
 }
 
+// A 16-bit PCM WAV (mono, or stereo mixed down) -> { pcm: Int16Array at 16 kHz }, or null.
+// Used to turn spoken answers into the devices' own voice-note format.
+function wavToVoicePcm(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 44) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let fmt = null, data = null;
+  for (let o = 12; o + 8 <= bytes.length;) {
+    const id = tag(o);
+    let size = dv.getUint32(o + 4, true);
+    if (size > bytes.length - o - 8) size = bytes.length - o - 8;  // streamed WAVs may leave sizes unset
+    if (id === "fmt ") fmt = { format: dv.getUint16(o + 8, true), channels: dv.getUint16(o + 10, true), rate: dv.getUint32(o + 12, true), bits: dv.getUint16(o + 22, true) };
+    if (id === "data") { data = { off: o + 8, size }; break; }
+    o += 8 + size + (size & 1);
+  }
+  if (!fmt || !data || fmt.format !== 1 || fmt.bits !== 16 || fmt.channels < 1) return null;
+  const frames = Math.floor(data.size / (2 * fmt.channels));
+  if (fmt.rate === VOICE_RATE && fmt.channels === 1) {
+    const pcm = new Int16Array(frames);
+    for (let i = 0; i < frames; i++) pcm[i] = dv.getInt16(data.off + i * 2, true);
+    return { pcm };
+  }
+  const f = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let c = 0; c < fmt.channels; c++) sum += dv.getInt16(data.off + (i * fmt.channels + c) * 2, true);
+    f[i] = sum / fmt.channels / 32768;
+  }
+  return { pcm: toVoicePcm(f, fmt.rate) };
+}
+
 // Float32 audio at any rate -> Int16 at 16 kHz (browser recording / decoded TTS).
 function toVoicePcm(float32, fromRate) {
   const ratio = fromRate / VOICE_RATE;
@@ -588,6 +620,8 @@ const ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
 const CALL_ACTIONS = ["ring", "accept", "decline", "end", "talk", "listen", "floor_ok", "floor_busy", "taken", "offline", "busy"];
 const RING_STALE_MS = 60_000;
 const CALL_MAX_MS = 45 * 60_000;
+const ASK_CONTEXT_MS = 15 * 60_000;
+const ASK_CONTEXT_TURNS = 4;
 const CHUNK_MAX_BYTES = 10 + 800;
 const MAX_FIELDS = 16;
 
@@ -792,10 +826,10 @@ function cleanForSpeech(text, max = 600) {
 
 // The full ask pipeline with every model call injected, so it can be tested
 // with fakes and run with Workers AI or Claude in production.
-// deps: { transcribe(wav) -> text, chat(system, question) -> text,
+// deps: { transcribe(wav) -> text, chat(system, question, history) -> text,
 //         guard(question, answer?) -> {safe}, speak(text) -> Uint8Array }
 // Fails closed: if a safety check can't run, the child hears a gentle redirect.
-async function runAsk(deps, { wav, name }) {
+async function runAsk(deps, { wav, name, history = [] }) {
   const log = deps.log || (() => {});
   const t0 = Date.now();
   let step = "transcribe";
@@ -814,7 +848,7 @@ async function runAsk(deps, { wav, name }) {
         answer = SPOKEN.redirect;
       } else {
         step = "chat";
-        const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question));
+        const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question, history));
         if (!raw) throw new Error("empty answer");
         step = "guard answer";
         if (!(await deps.guard(question, raw)).safe) {
@@ -1063,6 +1097,22 @@ class RelayCore {
     if (used >= s.daily_limit) return { ok: false, reason: "limit" };
     await this.store.put(key, used + 1);
     return { ok: true, remaining: s.daily_limit - used - 1 };
+  }
+
+  // Follow-up questions: the last few answered turns of one conversation (the
+  // device sends a conversation id). Only turns that passed both safety checks
+  // are kept, and a conversation goes stale after 15 minutes.
+  async askHistory(role, session) {
+    if (!session) return [];
+    const c = await this.store.get(`askctx:${role}`);
+    if (!c || c.session !== session || this.now() - c.at > ASK_CONTEXT_MS) return [];
+    return c.turns;
+  }
+
+  async rememberAsk(role, session, q, a) {
+    if (!session || !q || !a) return;
+    const turns = [...(await this.askHistory(role, session)), { q, a }].slice(-ASK_CONTEXT_TURNS);
+    await this.store.put(`askctx:${role}`, { session, at: this.now(), turns });
   }
 
   async aiLog(entry) {
