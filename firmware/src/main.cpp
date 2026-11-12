@@ -51,7 +51,7 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.7.1";
+static const char* kFwVersion = "0.8.0";
 
 namespace {
 
@@ -157,7 +157,7 @@ HttpResult http(const char* method, const String& path, const std::vector<uint8_
 
 // ================================================================ net task
 
-enum class JobType : uint8_t { Upload, Download, Ask, OtaCheck };
+enum class JobType : uint8_t { Upload, Download, Ask, OtaCheck, Usage };
 struct Job {
   JobType type;
   std::string id;
@@ -244,6 +244,12 @@ void netTask(void*) {
         case JobType::OtaCheck:
           res->ok = runOta(*res);
           break;
+        case JobType::Usage: {
+          HttpResult r = http("GET", "/usage", nullptr);
+          res->ok = r.status == 200;
+          res->body.swap(r.body);
+          break;
+        }
       }
     }
     delete j;
@@ -323,14 +329,11 @@ void cachePut(const std::string& id, std::vector<uint8_t>&& data) {
   }
 }
 
-// Mute is a speaker volume of zero: one switch silences chimes, voice notes,
-// calls and Chispa alike. Vibration is untouched, so messages are still felt.
 // Slider steps map to speaker volume on a rough loudness curve (step 7 = the old fixed 140).
+// Step 0 is silent: chimes, voice notes and Chispa alike; vibration still works.
 const uint8_t kVolumeCurve[layout::kVolumeSteps + 1] = {0, 18, 32, 48, 66, 86, 110, 140, 172, 210, 250};
-bool soundMuted = false;
 int soundLevel = layout::kVolumeDefault;
-void applySound() { M5.Speaker.setVolume(soundMuted ? 0 : kVolumeCurve[soundLevel]); }
-void applyMute(bool muted) { soundMuted = muted; applySound(); }
+void applySound() { M5.Speaker.setVolume(kVolumeCurve[soundLevel]); }
 void applyVolume(int level) { soundLevel = level < 0 ? 0 : (level > layout::kVolumeSteps ? layout::kVolumeSteps : level); applySound(); }
 
 void stopAllAudio() {
@@ -696,6 +699,12 @@ void pumpWifi(uint32_t now) {
     if (WiFi.status() == WL_CONNECTED) { joining = false; app->onWifiJoin(true, now); }
     else if (now - joinStarted > 15000) { joining = false; app->onWifiJoin(false, now); }
   }
+  // The Wi-Fi list marks the network the device is on.
+  static uint32_t lastSsidCheck = 0;
+  if (now - lastSsidCheck >= 1000) {
+    lastSsidCheck = now;
+    app->setWifiCurrent(WiFi.status() == WL_CONNECTED ? WiFi.SSID().c_str() : "");
+  }
   // Outside setup, keep trying saved networks; WiFiMulti picks the strongest one in range.
   if (!inSetup() && !joining && WiFi.status() != WL_CONNECTED && (lastWifiTry == 0 || now - lastWifiTry >= 20000)) {
     lastWifiTry = now;
@@ -743,12 +752,8 @@ void runEffects(uint32_t now) {
   Effect e;
   while (app->popEffect(e)) {
     switch (e.type) {
-      case EffectType::SetMute:
-        applyMute(e.arg != 0);
-        prefs.begin("latido", false);
-        prefs.putBool("muted", e.arg != 0);
-        prefs.end();
-        LOGF("sound %s", e.arg ? "muted" : "on");
+      case EffectType::FetchUsage:
+        post(new Job{JobType::Usage, "", {}});
         break;
       case EffectType::SetVolume:
         applyVolume(e.arg);
@@ -852,6 +857,27 @@ void handleResults(uint32_t now) {
           else playMp3(std::move(r->body));
         }
         break;
+      case JobType::Usage: {
+        UsageInfo u;
+        FlatJson j;
+        int64_t v = 0;
+        if (r->ok && j.parse(std::string(r->body.begin(), r->body.end()))) {
+          if (j.getInt("today", v)) u.today = static_cast<int>(v);
+          if (j.getInt("free", v)) u.free = static_cast<int>(v);
+          if (j.getInt("reserve", v)) u.reserve = static_cast<int>(v);
+          if (j.getInt("month_over", v)) u.monthOver = static_cast<int>(v);
+          if (j.getInt("month_cents", v)) u.monthCents = static_cast<int>(v);
+          if (j.getInt("questions", v)) u.questions = static_cast<int>(v);
+          if (j.getInt("daily_limit", v)) u.dailyLimit = static_cast<int>(v);
+          j.getInt("resets_at", u.resetsAt);
+          LOGF("usage: %d of %d neurons today, month %d cents", u.today, u.free, u.monthCents);
+        } else {
+          u.failed = true;
+          LOGF("usage: failed");
+        }
+        app->onUsage(u);
+        break;
+      }
       case JobType::OtaCheck:
         if (r->ok) {
           app->setUpdate(true, 1.f, now);
@@ -910,6 +936,7 @@ void dumpScreen() {
 //   "a" / "b" / "c"          click a front button
 //   "down X Y" / "up X Y"    touch the screen at panel coordinates (320x240)
 //   "move X Y"               drag a held finger (volume slider)
+//   "demo"                   show what a prize looks like (nothing is kept)
 //   "shot"                   dump the current frame (see dumpScreen)
 void readSerialCommands(uint32_t now) {
   static char line[32];
@@ -931,6 +958,7 @@ void readSerialCommands(uint32_t now) {
     else if (sscanf(line, "down %d %d", &x, &y) == 2) app->onTouch(Touch::Down, x, y, now);
     else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
     else if (sscanf(line, "move %d %d", &x, &y) == 2) app->onTouch(Touch::Move, x, y, now);
+    else if (!strcmp(line, "demo")) app->previewGift("Cocinar la misma receta por videollamada", 1, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
     LOGF("serial: %s", line);
   }
@@ -1095,13 +1123,10 @@ void setup() {
 
   prefs.begin("latido", true);
   app->loadInbox(prefs.getString("inbox", "").c_str());
-  bool muted = prefs.getBool("muted", false);
   int volume = prefs.getUChar("volume", layout::kVolumeDefault);
   prefs.end();
-  app->setMuted(muted);
   app->setVolume(volume);
-  soundLevel = app->view().volume;
-  applyMute(muted);
+  applyVolume(app->view().volume);
 
   jobs = xQueueCreate(8, sizeof(Job*));
   results = xQueueCreate(8, sizeof(Result*));

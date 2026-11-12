@@ -213,10 +213,11 @@ void Renderer::draw(const App& app) {
     case Screen::Calling: calling(app); break;
     case Screen::Ringing: ringing(app); break;
     case Screen::InCall: inCall(app); break;
+    case Screen::Usage: usageScreen(app); break;
   }
   particles();
   bool setup = v.screen == Screen::WifiList || v.screen == Screen::WifiPass || v.screen == Screen::WifiJoin ||
-               v.screen == Screen::Updating;
+               v.screen == Screen::Updating || v.screen == Screen::Gift;  // the coupon needs the room
   if (!setup) hud(app);
   toast(app);
 
@@ -273,7 +274,7 @@ void Renderer::hud(const App& app) {
     text(b, x + 7, 2, 'a');
   }
   if (v.bond.enabled && v.bond.known) rect(0, 10, 160 * v.bond.fuel / 100, 1, '4');  // shared fuel
-  if (v.muted) {  // reminder on every screen; the button itself is on the home screen
+  if (v.volume == 0) {  // silent: a reminder on every screen (the slider is on the home screen)
     rect(112, 4, 2, 3, '7'); rect(114, 3, 1, 5, '7'); rect(115, 2, 1, 7, '7');
     line(117, 3, 121, 7, '3'); line(121, 3, 117, 7, '3');
   }
@@ -351,41 +352,38 @@ void Renderer::home(const App& app) {
       default: break;
     }
   }
+  if (!status && !v.connected && t > 20000) {  // offline for a while: say how to pick another network
+    status = (t / 2500) % 2 ? "SIN CONEXI\xC3\x93N" : "TOCA LA SE\xC3\x91AL PARA CAMBIAR WI-FI";
+    k = '3';
+  }
   if (status) text(status, 80, 82, k, 1, 1);
   else if ((t / 700) % 4 != 3) text("MANT\xC3\x89N PARA HABLAR", 80, 82, '7', 1, 1);
   if (v.bond.enabled) strip(app);
-  hints("BUZ\xC3\x93N", "LLAMAR", v.aiEnabled ? upper(v.aiName).c_str() : "");
+  bool papa = app.config().role == Role::Papa;
+  hints("BUZ\xC3\x93N", v.bond.enabled ? "PREMIOS" : "",
+        papa ? "USO" : (v.aiEnabled ? upper(v.aiName).c_str() : ""));
   badge(27 + textW("BUZ\xC3\x93N") / 2 + 6, app.unread());
 }
 
-// Mute button and volume slider, side by side right of the mic. Geometry from Layout.h, halved.
+// Volume slider right of the mic: a speaker with waves on top (loud), a crossed-out
+// one at the bottom (silent). Geometry from Layout.h, halved.
 void Renderer::soundControls(const App& app) {
   const ViewModel& v = app.view();
   const int tx = kVolX / 2, y0 = kVolY0 / 2, y1 = kVolY1 / 2;
   int ky = y1 - v.volume * (y1 - y0) / kVolumeSteps;
-  rect(tx - 1, y0, 3, y1 - y0 + 1, '1');
-  rect(tx - 1, ky, 3, y1 - ky + 1, v.muted ? 'a' : '4');
-  for (int i = 0; i <= kVolumeSteps; i += 5) rect(tx + 3, y1 - i * (y1 - y0) / kVolumeSteps, 2, 1, 'a');
-  circle(tx, ky, 4, 'b');
-  circle(tx, ky, 3, v.muted ? 'a' : '7');
-  // small speaker under the track: quiet end
-  rect(tx - 3, y1 + 6, 2, 3, 'a'); rect(tx - 1, y1 + 5, 1, 5, 'a'); rect(tx, y1 + 4, 1, 7, 'a');
-
-  const int bx = kMuteBtnX / 2, by = kMuteBtnY / 2, r = kMuteBtnR / 2;
-  circle(bx, by, r + 1, v.muted ? 'c' : '2');
-  circle(bx, by, r, v.muted ? 'b' : '1');
-  rect(bx - 7, by - 2, 3, 5, '7');       // speaker body
-  rect(bx - 4, by - 3, 1, 7, '7');
-  rect(bx - 3, by - 4, 1, 9, '7');
-  rect(bx - 2, by - 5, 1, 11, '7');
-  if (v.muted) {
-    line(bx + 1, by - 3, bx + 6, by + 2, '3'); line(bx + 2, by - 3, bx + 7, by + 2, '3');
-    line(bx + 6, by - 3, bx + 1, by + 2, '3'); line(bx + 7, by - 3, bx + 2, by + 2, '3');
-  } else {
-    rect(bx + 1, by - 2, 1, 5, '6');
-    rect(bx + 3, by - 4, 1, 9, '6');
-    rect(bx + 5, by - 6, 1, 13, '6');
-  }
+  bool silent = v.volume == 0;
+  rect(tx - 2, y0, 4, y1 - y0 + 1, '1');
+  if (!silent) rect(tx - 2, ky, 4, y1 - ky + 1, '4');
+  circle(tx, ky, 5, 'b');
+  circle(tx, ky, 4, silent ? 'a' : '7');
+  // loud end, beside the top of the track
+  int sx = tx + 7, sy = y0 - 2;
+  rect(sx, sy + 1, 2, 3, '7'); rect(sx + 2, sy, 1, 5, '7'); rect(sx + 3, sy - 1, 1, 7, '7');
+  rect(sx + 5, sy + 1, 1, 3, 'a'); rect(sx + 7, sy, 1, 5, 'a');
+  // silent end, beside the bottom
+  sy = y1 - 2;
+  rect(sx, sy + 1, 2, 3, 'a'); rect(sx + 2, sy, 1, 5, 'a'); rect(sx + 3, sy - 1, 1, 7, 'a');
+  line(sx + 5, sy, sx + 8, sy + 3, silent ? '3' : 'a'); line(sx + 8, sy, sx + 5, sy + 3, silent ? '3' : 'a');
 }
 
 void Renderer::recording(const App& app) {
@@ -567,8 +565,8 @@ void Renderer::gift(const App& app) {
   if (e < 1800) {
     for (int r = 4; r < 70; r += 9) ring(80, 52, r + static_cast<int>((e - 1600) / 6), '4');
   }
-  text("\xC2\xA1GANASTE UN VALE!", 80, 14, '4', 1, 1);
-  if (e >= 1800 && (t / 600) % 3 != 2) text("TOCA PARA GUARDAR", 80, 104, '7', 1, 1);
+  text("\xC2\xA1GANASTE UN VALE!", 80, 4, '4', 1, 1);
+  if (e >= 1800 && (t / 600) % 3 != 2) text("TOCA PARA GUARDARLO", 80, 106, '7', 1, 1);
 }
 
 void Renderer::walletScreen(const App& app) {
@@ -577,7 +575,8 @@ void Renderer::walletScreen(const App& app) {
   if (w.empty()) {
     sprite(art::kGift, 69, 30, 2);
     text("A\xC3\x9AN NO HAY VALES", 80, 60, '7', 1, 1);
-    text("\xC2\xA1SIGAN HABLANDO!", 80, 72, 'a', 1, 1);
+    text("CUANDO EL COHETE LLEGUE", 80, 74, 'a', 1, 1);
+    text("TRAER\xC3\x81 UN VALE AQU\xC3\x8D", 80, 84, 'a', 1, 1);
     hints("", "VOLVER", "");
     return;
   }
@@ -714,12 +713,15 @@ void Renderer::wifiList(const App& app) {
     int bars = n.rssi > -60 ? 3 : (n.rssi > -75 ? 2 : 1);
     for (int b = 0; b < 3; ++b) rect(144 + b * 3, y + 12 - (b + 1) * 3, 2, (b + 1) * 3, b < bars ? '7' : '2');
     if (n.secure) sprite(art::kLock, 134, y + 5);
+    if (!v.wifiCurrent.empty() && n.ssid == v.wifiCurrent) {  // the network it's on now
+      line(124, y + 8, 126, y + 10, '5'); line(126, y + 10, 130, y + 5, '5');
+    }
   }
   if (v.networks.empty()) text("NO HAY REDES", 80, 50, 'a', 1, 1);
   hints("BUSCAR", "SALIR", app.wifiPages() > 1 ? "M\xC3\x81S" : "");
 }
 
-void Renderer::wifiPass(const App&) { setupTitle("ESCRIBE LA CLAVE"); }
+void Renderer::wifiPass(const App&) {}  // the keyboard fills the screen (drawn in overlay)
 
 void Renderer::wifiJoin(const App& app) {
   const ViewModel& v = app.view();
@@ -741,6 +743,13 @@ void Renderer::wifiJoin(const App& app) {
     text("NO SE PUDO CONECTAR", 80, 70, '3', 1, 1);
     text("TOCA PARA REVISAR LA CLAVE", 80, 84, '7', 1, 1);
   }
+}
+
+void Renderer::usageScreen(const App& app) {
+  const ViewModel& v = app.view();
+  text("USO DE LA IA HOY", 80, 14, '4', 1, 1);
+  if (!v.usage.loaded) text(v.usage.failed ? "NO SE PUDO LEER" : "CARGANDO...", 80, 56, v.usage.failed ? '3' : '7', 1, 1);
+  hints("RECARGAR", "SALIR", "");
 }
 
 void Renderer::updating(const App& app) {
@@ -835,17 +844,24 @@ void Renderer::overlay(const App& app) {
 
   if (v.screen == Screen::WifiPass) {
     const Keyboard& kb = app.keyboard();
-    hiText(v.wifiSsid, 160, 34, kSmall, 'a', 1);
-    canvas_.fillRoundRect(10, 46, 300, 40, 8, col('7'));
-    std::string shown = kb.text().size() > 24 ? "..." + kb.text().substr(kb.text().size() - 23) : kb.text();
-    hiText(shown + ((t / 500) % 2 ? "|" : ""), 20, 66, &fonts::efontJA_24, 'b');
+    canvas_.fillRect(0, 0, kW, kH, col('0'));
+    canvas_.fillRoundRect(4, 3, 312, 38, 8, col('7'));
+    if (kb.text().empty()) {
+      hiText("Clave de " + v.wifiSsid.substr(0, 22), 14, 22, kBody, 'a');
+    } else {
+      std::string shown = kb.text().size() > 22 ? "..." + kb.text().substr(kb.text().size() - 21) : kb.text();
+      hiText(shown + ((t / 500) % 2 ? "|" : ""), 14, 22, &fonts::efontJA_24, 'b');
+    }
+    const int kh = Keyboard::kRowH - 4;
     for (int r = 0; r < 4; ++r) {
       const char* row = kb.row(r);
       int n = static_cast<int>(strlen(row)), x0 = Keyboard::rowX(n);
+      int y = Keyboard::kTop + r * Keyboard::kRowH + 2;
       for (int i = 0; i < n; ++i) {
         bool pressed = v.pressedRow == static_cast<unsigned char>(row[i]);
-        canvas_.fillRoundRect(x0 + i * 32 + 1, Keyboard::kTop + r * 26 + 1, 30, 24, 4, col(pressed ? '2' : '1'));
-        hiText(std::string(1, row[i]), x0 + i * 32 + 16, Keyboard::kTop + r * 26 + 13, kBody, '7', 1);
+        canvas_.fillRoundRect(x0 + i * Keyboard::kKeyW + 1, y, Keyboard::kKeyW - 2, kh, 5, col(pressed ? '4' : '2'));
+        hiText(std::string(1, row[i]), x0 + i * Keyboard::kKeyW + Keyboard::kKeyW / 2, y + kh / 2,
+               &fonts::efontJA_24, pressed ? 'b' : '7', 1);
       }
     }
     const int codes[5] = {Keyboard::kShift, Keyboard::kPage, ' ', Keyboard::kDel, Keyboard::kOk};
@@ -856,18 +872,20 @@ void Renderer::overlay(const App& app) {
                           : code == Keyboard::kPage ? (kb.page() == 2 ? "abc" : "#+=")
                           : code == ' ' ? "espacio" : code == Keyboard::kDel ? "borrar" : "OK";
       bool ok = code == Keyboard::kOk;
-      canvas_.fillRoundRect(a + 1, Keyboard::kBottomY + 1, b - a - 2, Keyboard::kBottomH - 3, 4,
-                            col(ok ? '4' : (v.pressedRow == code ? '2' : '1')));
-      hiText(label, (a + b) / 2, Keyboard::kBottomY + 14, kSmall, ok ? 'b' : '7', 1);
+      canvas_.fillRoundRect(a + 1, Keyboard::kBottomY + 1, b - a - 2, Keyboard::kBottomH - 4, 5,
+                            col(ok ? '5' : (code != Keyboard::kShift && v.pressedRow == code ? '4' : '1')));
+      hiText(label, (a + b) / 2, Keyboard::kBottomY + Keyboard::kBottomH / 2 - 1, kBody, ok ? 'b' : '7', 1);
     }
   }
+
+  if (v.screen == Screen::Usage && v.usage.loaded) usagePanel(app);
 
   if (v.screen == Screen::WifiJoin) hiText(v.wifiSsid, 160, 186, kBody, 'a', 1);
 
   if (v.screen == Screen::Gift && t - v.screenSinceMs >= 1800) {
     const Coupon* c = app.coupon(v.giftId);
     if (c) {
-      int y = static_cast<int>(std::lround(anim::lerp(240.f, 34.f, anim::easeOutBack(anim::progress(v.screenSinceMs + 1800, t, 450)))));
+      int y = static_cast<int>(std::lround(anim::lerp(240.f, 24.f, anim::easeOutBack(anim::progress(v.screenSinceMs + 1800, t, 450)))));
       couponCard(*c, y);
     }
   }
@@ -887,6 +905,50 @@ void Renderer::overlay(const App& app) {
       }
     }
   }
+}
+
+// Thousands with a dot, as in Colombia/Spain: 10.000
+static std::string grouped(int n) {
+  std::string d = std::to_string(n < 0 ? 0 : n), out;
+  for (size_t i = 0; i < d.size(); ++i) {
+    if (i && (d.size() - i) % 3 == 0) out.push_back('.');
+    out.push_back(d[i]);
+  }
+  return out;
+}
+
+void Renderer::usagePanel(const App& app) {
+  const ViewModel& v = app.view();
+  const UsageInfo& u = v.usage;
+  const int x = 14, w = 292;
+  canvas_.fillRoundRect(8, 46, 304, 154, 10, col('1'));
+  hiText(grouped(u.today), x + 6, 64, &fonts::efontJA_24, '7');
+  hiText("de " + grouped(u.free) + " gratis", x + 6 + static_cast<int>(canvas_.textWidth(grouped(u.today).c_str())) + 8, 66, kBody, 'a');
+  // bar: today against the free allowance, with the line where Chispa stops
+  int bx = x + 4, by = 80, bw = w - 8, bh = 14;
+  float f = u.free > 0 ? static_cast<float>(u.today) / u.free : 0.f;
+  if (f > 1.f) f = 1.f;
+  char k = f < 0.6f ? '5' : (f < 0.86f ? '4' : '3');
+  canvas_.fillRoundRect(bx, by, bw, bh, 5, col('b'));
+  if (f > 0) canvas_.fillRoundRect(bx, by, std::max(8, static_cast<int>(bw * f)), bh, 5, col(k));
+  if (u.free > 0 && u.reserve > 0) {
+    int sx = bx + bw * (u.free - u.reserve) / u.free;
+    canvas_.fillRect(sx, by - 3, 2, bh + 6, col('7'));
+  }
+  char b[64];
+  snprintf(b, sizeof(b), "%d%% de lo gratis de hoy", static_cast<int>(std::lround(f * 100)));
+  hiText(b, x + 6, 106, kSmall, '7');
+  snprintf(b, sizeof(b), "Chispa hoy: %d de %d preguntas", u.questions, u.dailyLimit);
+  hiText(b, x + 6, 126, kBody, '7');
+  snprintf(b, sizeof(b), "Este mes: US$%d.%02d", u.monthCents / 100, u.monthCents % 100);
+  hiText(b, x + 6, 146, kBody, u.monthCents > 500 ? '4' : '5');
+  hiText(u.monthCents > 500 ? "(m\xC3\xA1s de los 5 del plan)" : "(solo el plan)", x + 172, 147, kSmall, 'a');
+  int64_t left = u.resetsAt > 0 && v.nowEpoch > 0 ? u.resetsAt - v.nowEpoch : -1;
+  if (left >= 0) {
+    snprintf(b, sizeof(b), "Se renueva en %d h %02d min", static_cast<int>(left / 3600), static_cast<int>(left / 60 % 60));
+    hiText(b, x + 6, 166, kSmall, 'a');
+  }
+  hiText("Chispa para antes de la l\xC3\xADnea blanca", x + 6, 184, kSmall, 'a');
 }
 
 // A ticket: cream card with notches, "VALE POR:", the title, who it's with, and rarity dots.

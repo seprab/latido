@@ -20,7 +20,7 @@
 
 namespace latido {
 
-enum class Screen : uint8_t { Home, Recording, Incoming, Inbox, Player, Ask, WifiList, WifiPass, WifiJoin, Updating, Gift, Wallet, CouponView, Calling, Ringing, InCall };
+enum class Screen : uint8_t { Home, Recording, Incoming, Inbox, Player, Ask, WifiList, WifiPass, WifiJoin, Updating, Gift, Wallet, CouponView, Calling, Ringing, InCall, Usage };
 enum class Btn : uint8_t { A, B, C };
 enum class Touch : uint8_t { Down, Up, Move };  // Move: finger dragged while down
 enum class RecPurpose : uint8_t { Note, Ask, Call };
@@ -46,8 +46,8 @@ enum class EffectType : uint8_t {
   ScanWifi,
   JoinWifi,    // a: ssid, b: password
   SaveWifi,    // a: ssid, b: password
-  SetMute,     // arg: 1 = all sound off, 0 = on (main.cpp applies and remembers it)
-  SetVolume,   // arg: 0..kVolumeSteps (main.cpp applies and remembers it)
+  SetVolume,   // arg: 0..kVolumeSteps, 0 = silent (main.cpp applies and remembers it)
+  FetchUsage,  // Papá's device: ask the relay for the Workers AI usage (answer: onUsage)
 };
 enum class VibPattern : uint8_t { Heartbeat, Tap, Strong };
 enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback };
@@ -69,6 +69,9 @@ struct AppConfig {
   uint32_t dimAfterMs = 30000;
   uint32_t sleepAfterMs = 90000;  // display off after this long without interaction (0 = never)
   size_t inboxCap = 16;
+  // Live walkie-talkie calls. Off on the devices (voice notes cover it): B opens the
+  // prizes and incoming rings are declined. The call code stays, tested with this on.
+  bool calls = false;
   size_t outboxCap = 10;
   uint8_t brightNormal = 160;
   uint8_t brightDim = 24;
@@ -85,7 +88,18 @@ struct InboxItem {
   int ms = 0;
   bool tts = false;
   int64_t ts = 0;
+  int64_t rx = 0;  // when this device received it (epoch s); it is removed kInboxKeepS later
   bool seen = false;
+};
+
+// Workers AI usage as the relay estimates it (Papá's device, C button).
+struct UsageInfo {
+  bool loaded = false, failed = false;
+  int today = 0, free = 10000, reserve = 0;  // neurons, this UTC day
+  int monthOver = 0;                         // neurons beyond the free allowance this month
+  int monthCents = 500;                      // estimated bill, cents
+  int questions = 0, dailyLimit = 0;         // Chispa questions today (his day)
+  int64_t resetsAt = 0;                      // epoch s of the next reset
 };
 
 struct SendFx {
@@ -200,10 +214,11 @@ struct ViewModel {
   // The network stays up, so messages still arrive and can wake the screen.
   bool asleep = false;
 
-  // All sound off (vibration stays). Toggled from the speaker icon on the home screen.
-  bool muted = false;
-  // Speaker volume, 0..kVolumeSteps. Set from the slider on the home screen.
+  // Speaker volume, 0..kVolumeSteps (0 = silent; vibration stays). Slider on the home screen.
   int volume = layout::kVolumeDefault;
+  std::string wifiCurrent;  // network the device is on now ("" = none)
+  UsageInfo usage;
+  bool demo = false;        // showing a sample prize (serial "demo"); nothing is kept
 };
 
 class App {
@@ -224,8 +239,6 @@ class App {
   // The renderer's layout of the Ask conversation: total wrapped lines, lines that
   // fit on screen, and the line where the newest question starts.
   void setAskLayout(int lines, int visible, int lastStart);
-  // Restores the saved mute setting at boot (no effect emitted).
-  void setMuted(bool m) { vm_.muted = m; }
   // Restores the saved volume at boot (no effect emitted).
   void setVolume(int v) { vm_.volume = v < 0 ? 0 : (v > layout::kVolumeSteps ? layout::kVolumeSteps : v); }
   void onPlayDone(bool ok, uint32_t now);
@@ -235,6 +248,11 @@ class App {
   void onWifiJoin(bool ok, uint32_t now);
   void setUpdate(bool active, float progress, uint32_t now);
   void enterWifiSetup(uint32_t now);
+  void setWifiCurrent(const std::string& ssid) { vm_.wifiCurrent = ssid; }
+  void onUsage(const UsageInfo& u) { vm_.usage = u; vm_.usage.loaded = !u.failed; }
+  // Shows what a prize looks like: the gift box, then the coupon, with a sample
+  // from the pool. Nothing is saved or sent; it disappears when the screen is left.
+  void previewGift(const std::string& title, int tier, uint32_t now);
   // ---- clock
   void tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch = 0);
   void setBattery(int level, bool charging);
@@ -264,7 +282,6 @@ class App {
   int walletRowAt(int x, int y) const; // index into wallet() or -1
   int wifiRowAt(int x, int y) const;   // absolute network index or -1
   static bool inButton(int x, int y);
-  static bool inMuteButton(int x, int y);
   static bool inVolume(int x, int y);
   void dragVolume(int y);
   bool isQuietAt(int minute) const;
@@ -299,6 +316,8 @@ class App {
   void handleMsg(const Frame& f, uint32_t now);
   void handleAck(const Frame& f, uint32_t now);
   void markSeen(int index, uint32_t now);
+  void expireInbox();
+  void endDemo();
   void openItem(int index, uint32_t now);
   void leavePlayer(uint32_t now);
   void upgradeSend(SendState s, uint32_t now);

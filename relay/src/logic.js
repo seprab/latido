@@ -178,7 +178,24 @@ export const SPOKEN = {
   off: "Ahora estoy descansando. ¡Pídele a tu papá que me despierte!",
   hours: "Ahora estoy dormido. ¡Hablamos mañana!",
   limit: "¡Hoy hiciste muchas preguntas geniales! Mañana seguimos.",
+  budget: "¡Uf, hoy hablé muchísimo y estoy cansado! Mañana seguimos, ¿sí?",
 };
+
+// ---------------------------------------------------------------- Workers AI usage
+// Cloudflare doesn't tell a Worker how many neurons it used, so the relay keeps its
+// own estimate per UTC day (when the free allowance resets). Calibrated against the
+// dashboard: the spoken voice is ~97% of the cost; Claude (the chat) is billed by
+// Anthropic, not here.
+export const NEURONS = {
+  free: 10000,           // free per day on Workers Paid; beyond it ~$0.011 per 1,000
+  usdPer1000: 0.011,
+  ttsPerChar: 2.75,      // aura-2 voice
+  stt: 1,                // whisper, one short question
+  guard: 0.2,            // llama guard, per check
+  chatWorkers: 20,       // llama 3.3 70b, when no Claude key is set
+  askReserve: 1400,      // worst case for one question (a long answer), checked before starting
+};
+export const BLOB_TTL_S = 48 * 3600;  // voice files are deleted 48 h after the other side received them
 
 // Llama Guard on Workers AI may answer with an object or a plain "safe"/"unsafe" string.
 // Workers AI text models have answered in two shapes over time:
@@ -388,7 +405,11 @@ export class RelayCore {
     }
     if (f.t === "ack") {
       if (f.state === "relayed") return { error: "devices can't send relayed" };
-      await this.store.delete(`q:${role}:${f.id}`);
+      const qkey = `q:${role}:${f.id}`;
+      const queued = await this.store.get(qkey);
+      await this.store.delete(qkey);
+      // Received: its voice file is deleted 48 h from now.
+      if (queued && queued.frame && queued.frame.blob) await this.store.put(`expire:${queued.frame.blob}`, this.nowSec() + BLOB_TTL_S);
       if (f.state === "seen" && !(await this.store.get(`seenack:${f.id}`))) {
         await this.store.put(`seenack:${f.id}`, 1);
         await this.bump("listen");
@@ -481,6 +502,8 @@ export class RelayCore {
   // Papá's device is never limited (that's how you test it).
   async aiCheck(role) {
     const s = await this.settings();
+    // Stay inside the free daily allowance: never start a question that could cross it.
+    if ((await this.usageToday()) + NEURONS.askReserve > NEURONS.free) return { ok: false, reason: "budget" };
     if (role === "papa") return { ok: true };
     if (!s.ai_enabled) return { ok: false, reason: "off" };
     const { minute, day } = this.localClock(s);
@@ -509,6 +532,53 @@ export class RelayCore {
     if (!session || !q || !a) return;
     const turns = [...(await this.askHistory(role, session)), { q, a }].slice(-ASK_CONTEXT_TURNS);
     await this.store.put(`askctx:${role}`, { session, at: this.now(), turns });
+  }
+
+  utcDay() {
+    return new Date(this.now()).toISOString().slice(0, 10);
+  }
+
+  async usageToday() {
+    const day = this.utcDay();
+    const m = (await this.store.get(`usage:${day.slice(0, 7)}`)) || {};
+    return m[day] || 0;
+  }
+
+  // Adds estimated neurons to today's total (UTC). Kept per month: { "YYYY-MM-DD": n }.
+  async addUsage(n) {
+    if (!(n > 0)) return;
+    const day = this.utcDay();
+    const key = `usage:${day.slice(0, 7)}`;
+    const m = (await this.store.get(key)) || {};
+    m[day] = Math.round((m[day] || 0) + n);
+    await this.store.put(key, m);
+  }
+
+  // What Papá's device shows: today against the free allowance, and the month's estimated bill.
+  async usage() {
+    const day = this.utcDay();
+    const m = (await this.store.get(`usage:${day.slice(0, 7)}`)) || {};
+    const over = Object.values(m).reduce((a, n) => a + Math.max(0, n - NEURONS.free), 0);
+    const s = await this.settings();
+    const questions = (await this.store.get(`ai:count:${this.localClock(s).day}`)) || 0;
+    const nextUtcMidnight = Math.floor(this.now() / 86400000 + 1) * 86400;
+    return {
+      today: m[day] || 0, free: NEURONS.free, reserve: NEURONS.askReserve,
+      // integers only: the device's JSON reader has no fractions
+      month_over: over,
+      month_cents: Math.round(500 + (over / 1000) * NEURONS.usdPer1000 * 100),
+      questions, daily_limit: s.daily_limit, resets_at: nextUtcMidnight,
+    };
+  }
+
+  // Voice files whose 48 h are up. Called hourly by the Durable Object alarm, which deletes them.
+  async expiredBlobs() {
+    const now = this.nowSec();
+    const due = [];
+    for (const [key, at] of await this.store.list("expire:")) {
+      if (at <= now) { due.push(key.slice(7)); await this.store.delete(key); }
+    }
+    return due;
   }
 
   async aiLog(entry) {

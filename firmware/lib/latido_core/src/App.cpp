@@ -19,7 +19,8 @@ SendState fromAck(AckState a) {
   }
 }
 // pressedRow markers for home-screen controls held by the finger
-const int kRowVolume = -5, kRowMute = -6;
+const int kRowVolume = -5, kRowWifi = -6;
+const char* kDemoId = "demo";
 const char* kNoMessages = "A\xC3\xBAn no hay mensajes";        // Aún no hay mensajes
 const char* kHoldToRecord = "Mant\xC3\xA9n presionado para grabar";  // Mantén presionado...
 }  // namespace
@@ -35,6 +36,7 @@ uint32_t App::mono(uint32_t now) {
 }
 
 void App::go(Screen s, uint32_t now) {
+  if (vm_.demo && s != Screen::Gift && s != Screen::Wallet && s != Screen::CouponView) endDemo();
   vm_.screen = s;
   vm_.screenSinceMs = now;
   vm_.pressedRow = -1;
@@ -96,16 +98,11 @@ bool App::inButton(int x, int y) {
   return dx * dx + dy * dy <= kBtnHitR * kBtnHitR;
 }
 
-bool App::inMuteButton(int x, int y) {
-  int dx = x - kMuteBtnX, dy = y - kMuteBtnY;
-  return dx * dx + dy * dy <= kMuteBtnHitR * kMuteBtnHitR;
-}
-
 bool App::inVolume(int x, int y) {
   return x >= kVolHitX0 && x < kVolHitX1 && y >= kVolHitY0 && y < kVolHitY1;
 }
 
-// Sets the volume from a finger at height y on the slider. Raising it while muted unmutes.
+// Sets the volume from a finger at height y on the slider (bottom = silent).
 void App::dragVolume(int y) {
   int span = kVolY1 - kVolY0;
   int d = kVolY1 - y;
@@ -115,10 +112,6 @@ void App::dragVolume(int y) {
   if (level == vm_.volume) return;
   vm_.volume = level;
   emit(EffectType::SetVolume, static_cast<uint8_t>(level));
-  if (vm_.muted && level > 0) {
-    vm_.muted = false;
-    emit(EffectType::SetMute, 0);
-  }
   emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
 }
 
@@ -290,8 +283,18 @@ void App::onButton(Btn b, uint32_t now) {
         if (inbox_.empty()) { toast(kNoMessages, now); return; }
         vm_.inboxPage = 0;
         go(Screen::Inbox, now);
-      } else if (b == Btn::B) {
+      } else if (b == Btn::B && cfg_.calls) {
         startCall(now);
+      } else if (b == Btn::B) {  // the prizes from the rocket
+        if (!vm_.bond.enabled) return;
+        if (!reveal_.empty()) { showNextGift(now); return; }
+        vm_.walletPage = 0;
+        go(Screen::Wallet, now);
+      } else if (cfg_.role == Role::Papa) {  // Papá's C: how much of the free AI allowance is used
+        vm_.usage.loaded = false;
+        vm_.usage.failed = false;
+        emit(EffectType::FetchUsage);
+        go(Screen::Usage, now);
       } else {
         if (!vm_.aiEnabled) return;
         if (vm_.quiet) { toast(vm_.aiName + " est\xC3\xA1 dormido", now); return; }  // está
@@ -304,6 +307,11 @@ void App::onButton(Btn b, uint32_t now) {
         vm_.askScrollManual = false;
         go(Screen::Ask, now);
       }
+      break;
+    case Screen::Usage:
+      if (b == Btn::A) { vm_.usage.loaded = false; vm_.usage.failed = false; emit(EffectType::FetchUsage); }
+      else if (b == Btn::B) go(Screen::Home, now);
+      else return;
       break;
     case Screen::Recording:
       cancelRecording(now);
@@ -351,7 +359,7 @@ void App::onButton(Btn b, uint32_t now) {
     case Screen::Gift:
       if (now - vm_.screenSinceMs < kGiftRevealMs) vm_.screenSinceMs = now - kGiftRevealMs;
       else if (!reveal_.empty()) showNextGift(now);
-      else go(Screen::Home, now);
+      else { vm_.walletPage = 0; go(Screen::Wallet, now); }  // saved: show where it went
       break;
     case Screen::Wallet:
       if (b == Btn::A && vm_.walletPage > 0) --vm_.walletPage;
@@ -408,14 +416,12 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
         if (phase == Touch::Up) { vm_.pressedRow = -1; break; }
         vm_.pressedRow = kRowVolume;
         dragVolume(y);
-      } else if (inMuteButton(x, y)) {
-        if (phase == Touch::Down) { vm_.pressedRow = kRowMute; break; }
-        if (vm_.pressedRow != kRowMute) break;
+      } else if (x >= kWifiTapX0 && y < kWifiTapY1) {  // signal + battery: change Wi-Fi
+        if (phase == Touch::Down) { vm_.pressedRow = kRowWifi; break; }
+        if (vm_.pressedRow != kRowWifi) break;
         vm_.pressedRow = -1;
-        vm_.muted = !vm_.muted;
-        emit(EffectType::SetMute, vm_.muted ? 1 : 0);
         emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
-        toast(vm_.muted ? "Sonido apagado" : "Sonido encendido", now);
+        enterWifiSetup(now);
       } else if (phase == Touch::Down && inButton(x, y)) {
         startRecording(RecPurpose::Note, now);
       } else if (vm_.bond.enabled && inStrip(x, y)) {
@@ -431,7 +437,7 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
       if (phase == Touch::Up) {
         if (now - vm_.screenSinceMs < kGiftRevealMs) vm_.screenSinceMs = now - kGiftRevealMs;  // skip to the coupon
         else if (!reveal_.empty()) showNextGift(now);
-        else go(Screen::Home, now);
+        else { vm_.walletPage = 0; go(Screen::Wallet, now); }  // saved: show where it went
       }
       break;
     case Screen::Wallet: {
@@ -643,6 +649,7 @@ void App::handleMsg(const Frame& f, uint32_t now) {
   item.ms = f.ms;
   item.tts = f.tts;
   item.ts = f.ts;
+  item.rx = vm_.nowEpoch > 0 ? vm_.nowEpoch : f.ts;
   inbox_.insert(inbox_.begin(), item);
   while (inbox_.size() > cfg_.inboxCap) inbox_.pop_back();
   ++vm_.incomingSeq;
@@ -771,6 +778,45 @@ void App::handleCoupon(const Frame& f, uint32_t now) {
   }
 }
 
+// Messages leave the inbox 48 h after they arrived (the relay deletes the audio too).
+// Not while the inbox or player is open, so rows don't shift under a finger.
+void App::expireInbox() {
+  if (vm_.nowEpoch <= 0 || inbox_.empty()) return;
+  Screen s = vm_.screen;
+  if (s == Screen::Inbox || s == Screen::Player || s == Screen::Incoming) return;
+  size_t before = inbox_.size();
+  for (size_t i = inbox_.size(); i-- > 0;) {
+    int64_t at = inbox_[i].rx > 0 ? inbox_[i].rx : inbox_[i].ts;
+    if (at > 0 && vm_.nowEpoch - at >= kInboxKeepS) inbox_.erase(inbox_.begin() + static_cast<long>(i));
+  }
+  if (inbox_.size() != before) {
+    vm_.inboxPage = 0;
+    emit(EffectType::Persist);
+  }
+}
+
+void App::previewGift(const std::string& title, int tier, uint32_t now) {
+  now = mono(now);
+  endDemo();
+  Coupon c;
+  c.id = kDemoId;
+  c.title = title;
+  c.tier = tier;
+  coupons_.insert(coupons_.begin(), c);
+  vm_.demo = true;
+  vm_.giftMs = now;
+  vm_.giftId = kDemoId;
+  lastActivityMs_ = now;
+  go(Screen::Gift, now);
+  emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::LevelUp));
+}
+
+void App::endDemo() {
+  for (size_t i = coupons_.size(); i-- > 0;)
+    if (coupons_[i].id == kDemoId) coupons_.erase(coupons_.begin() + static_cast<long>(i));
+  vm_.demo = false;
+}
+
 void App::showNextGift(uint32_t now) {
   if (reveal_.empty()) return;
   vm_.giftId = reveal_.front();
@@ -783,6 +829,7 @@ void App::redeem(const std::string& id, uint32_t now) {
   Coupon* c = nullptr;
   for (auto& x : coupons_) if (x.id == id) c = &x;
   if (!c || c->state != CouponState::Wallet) return;
+  if (vm_.demo && id == kDemoId) { toast("Es solo un ejemplo", now); return; }
   c->state = CouponState::Pending;
   c->note.clear();
   Frame f;
@@ -848,6 +895,7 @@ void App::handleCall(const Frame& f, uint32_t now) {
       bool busy = s == Screen::Calling || s == Screen::Ringing || s == Screen::InCall || s == Screen::Recording ||
                   s == Screen::Updating || (s == Screen::Ask && vm_.askPhase != AskPhase::Idle);
       if (busy) { sendCall(CallAction::Decline, f.id, "busy"); return; }
+      if (!cfg_.calls) { sendCall(CallAction::Decline, f.id, "off"); return; }  // calls are off on the devices
       if (vm_.quiet) { sendCall(CallAction::Decline, f.id, "sleep"); return; }
       vm_.callId = f.id;
       lastRingMs_ = 0;
@@ -1009,6 +1057,7 @@ void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
   vm_.myMinute = myMinute;
   vm_.peerMinute = peerMinute;
   vm_.quiet = isQuietAt(myMinute);
+  expireInbox();
 
   if (vm_.connected) {
     for (auto& o : outbox_) {
@@ -1094,6 +1143,7 @@ std::string App::serializeInbox() const {
   JsonWriter w;
   std::string out;
   for (const auto& c : coupons_) {
+    if (vm_.demo && c.id == kDemoId) continue;
     static const char* states[4] = {"new", "wallet", "pending", "used"};
     w.boolean("cp", true).str("id", c.id).str("title", c.title).boolean("ab", c.tagAbuela).num("tier", c.tier);
     w.str("state", states[static_cast<int>(c.state)]).str("note", c.note);
@@ -1103,7 +1153,7 @@ std::string App::serializeInbox() const {
   for (const auto& m : inbox_) {
     w.str("id", m.id).str("from", roleName(m.from)).str("kind", kindName(m.kind)).num("lvl", m.lvl);
     w.str("txt", m.txt).str("blob", m.blob).num("ms", m.ms).boolean("tts", m.tts);
-    w.num("ts", m.ts).boolean("seen", m.seen);
+    w.num("ts", m.ts).num("rx", m.rx).boolean("seen", m.seen);
     out += w.done();
     out.push_back('\n');
   }
@@ -1150,6 +1200,7 @@ bool App::loadInbox(const std::string& data) {
     j.getString("blob", m.blob);
     j.getBool("tts", m.tts);
     j.getInt("ts", m.ts);
+    j.getInt("rx", m.rx);
     j.getBool("seen", m.seen);
     items.push_back(m);
     if (items.size() >= cfg_.inboxCap) break;

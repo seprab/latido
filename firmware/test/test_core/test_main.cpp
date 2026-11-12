@@ -57,9 +57,10 @@ static bool has(const std::vector<Effect>& fx, EffectType t, int arg = -1) {
   return false;
 }
 
-static App makeApp(uint32_t seed, bool connected = true) {
+static App makeApp(uint32_t seed, bool connected = true, bool calls = true) {
   AppConfig c;
   c.role = Role::Hijo;
+  c.calls = calls;
   App app(c, seed);
   if (connected) app.onConnection(true, 0);
   app.onFrame("{\"v\":1,\"t\":\"cfg\",\"ai\":true,\"ai_name\":\"Chispa\"}", 0);
@@ -521,29 +522,21 @@ void test_ask_conversation_follow_ups_and_scrolling() {
   TEST_ASSERT_TRUE(app.view().askSession != session);
 }
 
-void test_mute_toggles_from_the_speaker_button() {
+void test_status_bar_tap_opens_wifi_setup() {
   App app = makeApp(14);
   drain(app);
-  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 100);
-  TEST_ASSERT_FALSE(app.view().muted);           // acts on release
-  app.onTouch(Touch::Up, kMuteBtnX + 5, kMuteBtnY, 150);
-  auto fx = drain(app);
-  TEST_ASSERT_TRUE(app.view().muted);
-  TEST_ASSERT_TRUE(has(fx, EffectType::SetMute, 1));
-  TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
-  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 300);
-  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 350);
-  TEST_ASSERT_FALSE(app.view().muted);
-  TEST_ASSERT_TRUE(has(drain(app), EffectType::SetMute, 0));
-  // A release that started elsewhere (e.g. on the mic) does not toggle
-  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 400);
-  TEST_ASSERT_FALSE(app.view().muted);
-  app.setMuted(true);
-  TEST_ASSERT_TRUE(app.view().muted);
-  TEST_ASSERT_TRUE(drain(app).empty());           // restoring at boot emits nothing
+  app.onTouch(Touch::Down, 290, 10, 100);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);  // acts on release
+  app.onTouch(Touch::Up, 292, 12, 150);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::WifiList);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::ScanWifi));
+  app.onButton(Btn::B, 200);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  app.onTouch(Touch::Up, 290, 10, 300);                 // a release alone does nothing
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
 }
 
-void test_volume_slider_drags_and_unmutes() {
+void test_volume_slider_drags_down_to_silent() {
   App app = makeApp(15);
   drain(app);
   TEST_ASSERT_EQUAL(kVolumeDefault, app.view().volume);
@@ -553,28 +546,92 @@ void test_volume_slider_drags_and_unmutes() {
   TEST_ASSERT_TRUE(has(fx, EffectType::SetVolume, kVolumeSteps));
   TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
   app.onTouch(Touch::Move, 150, kVolY1 + 40, 120);       // the drag keeps control past the box
-  TEST_ASSERT_EQUAL(0, app.view().volume);
+  TEST_ASSERT_EQUAL(0, app.view().volume);                // all the way down: silent
   TEST_ASSERT_TRUE(has(drain(app), EffectType::SetVolume, 0));
   app.onTouch(Touch::Move, 150, kVolY1 + 50, 130);       // same level: nothing emitted
   TEST_ASSERT_TRUE(drain(app).empty());
   app.onTouch(Touch::Up, 150, kVolY1, 140);
   app.onTouch(Touch::Move, kVolX, kVolY0, 150);          // released: moves are ignored
   TEST_ASSERT_EQUAL(0, app.view().volume);
-
-  app.onTouch(Touch::Down, kMuteBtnX, kMuteBtnY, 200);
-  app.onTouch(Touch::Up, kMuteBtnX, kMuteBtnY, 210);
-  TEST_ASSERT_TRUE(app.view().muted);
-  drain(app);
-  app.onTouch(Touch::Down, kVolX, (kVolY0 + kVolY1) / 2, 300);  // raising the volume unmutes
-  fx = drain(app);
+  app.onTouch(Touch::Down, kVolX, (kVolY0 + kVolY1) / 2, 300);
   TEST_ASSERT_EQUAL(5, app.view().volume);
-  TEST_ASSERT_FALSE(app.view().muted);
-  TEST_ASSERT_TRUE(has(fx, EffectType::SetMute, 0));
   app.onTouch(Touch::Up, kVolX, (kVolY0 + kVolY1) / 2, 310);
-
   app.setVolume(42);
   TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);    // clamped on restore
-  TEST_ASSERT_TRUE(drain(app).empty());
+}
+
+void test_without_calls_b_opens_prizes_and_rings_are_declined() {
+  App app = makeApp(16, true, false);
+  app.onButton(Btn::B, 100);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);
+  TEST_ASSERT_TRUE(sentFrames(drain(app)).empty());      // no call started
+  app.onButton(Btn::B, 200);
+  app.onFrame("{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"ring\",\"from\":\"papa\"}", 300);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  auto frames = sentFrames(drain(app));
+  TEST_ASSERT_TRUE(frames.size() == 1 && frames[0].type == FrameType::Call && frames[0].action == CallAction::Decline);
+}
+
+void test_papa_c_shows_usage() {
+  AppConfig c;
+  c.role = Role::Papa;
+  App app(c, 17);
+  app.onConnection(true, 0);
+  drain(app);
+  app.onButton(Btn::C, 100);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Usage);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::FetchUsage));
+  TEST_ASSERT_FALSE(app.view().usage.loaded);
+  UsageInfo u;
+  u.today = 6200;
+  app.onUsage(u);
+  TEST_ASSERT_TRUE(app.view().usage.loaded);
+  TEST_ASSERT_EQUAL(6200, app.view().usage.today);
+  app.onButton(Btn::A, 200);                              // refresh
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::FetchUsage));
+  app.onButton(Btn::B, 300);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+}
+
+void test_inbox_items_expire_48h_after_arrival() {
+  App app = makeApp(18);
+  const int64_t t0 = 1790000000;
+  app.tick(0, 12 * 60, -1, t0);
+  app.onFrame(incomingVoice("old"), 10);
+  app.tick(20, 12 * 60, -1, t0 + 3600);
+  app.onFrame(incomingVoice("new"), 30);
+  app.onButton(Btn::B, 40);                               // Incoming -> plays; leave
+  app.onButton(Btn::B, 50);
+  if (app.view().screen != Screen::Home) app.onButton(Btn::B, 60);
+  drain(app);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(app.inbox().size()));
+  std::string saved = app.serializeInbox();
+  app.tick(100, 12 * 60, -1, t0 + kInboxKeepS - 1);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(app.inbox().size()));
+  app.tick(200, 12 * 60, -1, t0 + kInboxKeepS);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.inbox().size()));
+  TEST_ASSERT_EQUAL_STRING("new", app.inbox()[0].id.c_str());
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Persist));
+  App back = makeApp(19);                                 // arrival time survives a restart
+  TEST_ASSERT_TRUE(back.loadInbox(saved));
+  back.tick(0, 12 * 60, -1, t0 + kInboxKeepS + 3600);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(back.inbox().size()));
+}
+
+void test_prize_preview_is_never_kept() {
+  App app = makeApp(20);
+  app.tick(0, 12 * 60, -1);
+  app.previewGift("Cocinar la misma receta", 1, 100);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Gift);
+  TEST_ASSERT_NOT_NULL(app.coupon("demo"));
+  TEST_ASSERT_TRUE(app.serializeInbox().find("demo") == std::string::npos);
+  app.onTouch(Touch::Up, 160, 120, 100 + kGiftRevealMs + 10);  // saved: the wallet shows it
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.wallet().size()));
+  app.onButton(Btn::B, 100 + kGiftRevealMs + 20);              // leaving ends the preview
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  TEST_ASSERT_NULL(app.coupon("demo"));
+  TEST_ASSERT_TRUE(app.wallet().empty());
 }
 
 void test_ask_times_out() {
@@ -749,8 +806,8 @@ void test_new_coupon_opens_the_gift_box() {
   TEST_ASSERT_TRUE(has(fx, EffectType::Persist));
   app.onTouch(Touch::Up, 100, 100, 200);  // first tap skips the animation
   TEST_ASSERT_TRUE(app.view().screen == Screen::Gift);
-  app.onTouch(Touch::Up, 100, 100, 300);  // second tap closes
-  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  app.onTouch(Touch::Up, 100, 100, 300);  // second tap saves it: the wallet shows where it went
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);
   TEST_ASSERT_EQUAL_INT(1, static_cast<int>(app.wallet().size()));
 }
 
@@ -774,7 +831,8 @@ void test_rocket_opens_wallet_and_coupon_redeems() {
   app.onTouch(Touch::Down, 160, kStripY0 + 5, 30);  // opens the waiting gift
   app.onTouch(Touch::Up, 160, kStripY0 + 5, 40);
   app.onButton(Btn::B, 50);
-  app.onButton(Btn::B, 60);
+  app.onButton(Btn::B, 60);   // saved -> wallet
+  app.onButton(Btn::B, 65);   // wallet -> home
   TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
   app.onTouch(Touch::Down, 160, kStripY0 + 5, 70);  // nothing waiting: wallet
   app.onTouch(Touch::Up, 160, kStripY0 + 5, 80);
@@ -1202,8 +1260,12 @@ int main(int, char**) {
   RUN_TEST(test_ask_flow_records_thinks_and_speaks);
   RUN_TEST(test_ask_times_out);
   RUN_TEST(test_ask_conversation_follow_ups_and_scrolling);
-  RUN_TEST(test_mute_toggles_from_the_speaker_button);
-  RUN_TEST(test_volume_slider_drags_and_unmutes);
+  RUN_TEST(test_status_bar_tap_opens_wifi_setup);
+  RUN_TEST(test_volume_slider_drags_down_to_silent);
+  RUN_TEST(test_without_calls_b_opens_prizes_and_rings_are_declined);
+  RUN_TEST(test_papa_c_shows_usage);
+  RUN_TEST(test_inbox_items_expire_48h_after_arrival);
+  RUN_TEST(test_prize_preview_is_never_kept);
   RUN_TEST(test_ai_hidden_when_disabled_or_bedtime);
   RUN_TEST(test_kill_switch_closes_the_ai_screen);
   RUN_TEST(test_wifi_setup_on_device);

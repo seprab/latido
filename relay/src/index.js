@@ -9,7 +9,7 @@
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
 //   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
 //   GET|POST /bond, POST /bond/reroll, POST /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
-import { chatText, isValidId, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
+import { chatText, isValidId, NEURONS, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, wavToVoicePcm } from "./adpcm.js";
 import { PHONE_PAGE } from "./generated/phone_page.js";
 
@@ -75,9 +75,26 @@ function historyMessages(history) {
   return history.flatMap((t) => [{ role: "user", content: t.q }, { role: "assistant", content: t.a }]);
 }
 
-function aiDeps(env) {
+// Fixed phrases (refusals, "try again") are spoken once and kept in R2, so they
+// cost nothing afterwards and still play when the daily allowance is used up.
+const FIXED = new Set(Object.values(SPOKEN));
+async function cachedSpeech(env, text, make) {
+  const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text)))]
+    .slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const key = `spoken/${VOICE}/${hash}.lad1`;
+  const hit = await env.BLOBS.get(key);
+  if (hit) return new Uint8Array(await hit.arrayBuffer());
+  const audio = await make();
+  await env.BLOBS.put(key, audio);
+  return audio;
+}
+
+// meter.n collects the estimated neurons of everything this request ran on Workers AI.
+function aiDeps(env, meter = { n: 0 }) {
+  const spend = (n) => { meter.n += n; };
   return {
     transcribe: async (wav) => {
+      spend(NEURONS.stt);
       let bin = "";
       for (let i = 0; i < wav.length; i += 0x8000) bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
       return (await env.AI.run(MODELS.stt, { audio: btoa(bin), language: "es" })).text || "";
@@ -102,6 +119,7 @@ function aiDeps(env) {
         const data = await res.json();
         return data.content.filter((c) => c.type === "text").map((c) => c.text).join(" ");
       }
+      spend(NEURONS.chatWorkers);
       const r = await env.AI.run(env.CHAT_MODEL || MODELS.chat, {
         messages: [{ role: "system", content: system }, ...historyMessages(history), { role: "user", content: question }],
         max_tokens: 300,
@@ -111,17 +129,25 @@ function aiDeps(env) {
     guard: async (question, answer) => {
       const messages = [{ role: "user", content: question }];
       if (answer !== undefined) messages.push({ role: "assistant", content: answer });
+      spend(NEURONS.guard);
       return parseGuard(await env.AI.run(MODELS.guard, { messages }));
     },
     // Devices get the answer in their own voice-note format (LAD1 ADPCM, 16 kHz):
     // the same path that plays voice notes, with no MP3 decoder on the device.
     speak: async (text) => {
-      const wav = await toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "linear16", container: "wav", sample_rate: 16000 }));
-      const v = wavToVoicePcm(wav);
-      if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
-      return adpcmEncode(v.pcm);
+      const make = async () => {
+        spend(text.length * NEURONS.ttsPerChar);
+        const wav = await toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "linear16", container: "wav", sample_rate: 16000 }));
+        const v = wavToVoicePcm(wav);
+        if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
+        return adpcmEncode(v.pcm);
+      };
+      return FIXED.has(text) ? cachedSpeech(env, text, make) : make();
     },
-    speakMp3: async (text, voice = VOICE) => toBytes(await env.AI.run(MODELS.tts, { text, speaker: voice, encoding: "mp3" })),
+    speakMp3: async (text, voice = VOICE) => {
+      spend(text.length * NEURONS.ttsPerChar);
+      return toBytes(await env.AI.run(MODELS.tts, { text, speaker: voice, encoding: "mp3" }));
+    },
     log: (m) => console.log(m),
   };
 }
@@ -178,6 +204,9 @@ export class Pair {
 
   async alarm() {
     await this.core.tickBond();
+    for (const id of await this.core.expiredBlobs()) {
+      try { await this.env.BLOBS.delete(`voice/${id}`); } catch (e) { console.log(`expire ${id}: ${e.message}`); }
+    }
     await this.ctx.storage.setAlarm(Date.now() + 3600_000);
   }
 
@@ -206,6 +235,8 @@ export class Pair {
       case "/wifi": return reply(await this.core.pushWifi(await body()));
       case "/settings":
         return request.method === "POST" ? reply(await this.core.setSettings(await body())) : json(await this.core.settings());
+      case "/usage": return json(await this.core.usage());
+      case "/usage-add": { const { n } = await body(); await this.core.addUsage(Number(n)); return json({ ok: true }); }
       case "/ai-check": {
         const { session } = await body();
         return json({ ...(await this.core.aiCheck(role)), settings: await this.core.settings(),
@@ -308,13 +339,16 @@ export default {
     // Ask the AI (devices)
     if (path === "/ask" && request.method === "POST") {
       if (!device) return json({ error: "devices only" }, 403);
-      const deps = aiDeps(env);
+      const meter = { n: 0 };
+      const deps = aiDeps(env, meter);
       const sid = request.headers.get("x-ask-session") || "";
       const session = /^[A-Za-z0-9_-]{1,32}$/.test(sid) ? sid : "";  // follow-ups share it
       const check = await (await toDO("/ai-check", { method: "POST", role: who, body: { session } })).json();
       if (!check.ok) {
         const answer = SPOKEN[check.reason] || SPOKEN.off;
-        return audioResponse(await deps.speak(answer), check.reason, "", answer);
+        const audio = await deps.speak(answer);
+        await toDO("/usage-add", { method: "POST", body: { n: meter.n } });
+        return audioResponse(audio, check.reason, "", answer);
       }
       const bytes = new Uint8Array(await request.arrayBuffer());
       const info = adpcmInfo(bytes);
@@ -322,6 +356,7 @@ export default {
       const { pcm, rate } = adpcmDecode(bytes);
       const r = await runAsk(deps, { wav: pcmToWav(pcm, rate), name: check.settings.ai_name, history: check.history || [] });
       await toDO("/ai-log", { method: "POST", role: who, body: { role: who, status: r.status, q: r.question, a: r.answer, session } });
+      await toDO("/usage-add", { method: "POST", body: { n: meter.n } });
       if (!r.audio) return json({ error: "speech failed", status: r.status, answer: r.answer }, 502);
       return audioResponse(r.audio, r.status, r.question, r.answer);
     }
@@ -349,6 +384,7 @@ export default {
         : toDO("/settings");
     }
     if (path === "/ai/log") return toDO("/ai-log");
+    if (path === "/usage") return toDO("/usage");
     const jsonBody = () => request.json().catch(() => ({}));
     if (path === "/bond") return request.method === "POST" ? toDO("/bond", { method: "POST", body: await jsonBody() }) : toDO("/bond");
     if (path === "/bond/reroll" && request.method === "POST") return toDO("/bond-reroll", { method: "POST" });
@@ -362,7 +398,11 @@ export default {
       const { text, voice } = await request.json().catch(() => ({}));
       if (typeof text !== "string" || !text.trim() || text.length > 400) return json({ error: "text must be 1-400 chars" }, 400);
       if (voice !== undefined && !VOICES.has(voice)) return json({ error: "unknown voice" }, 400);
-      const mp3 = await aiDeps(env).speakMp3(text.trim(), voice);
+      const usage = await (await toDO("/usage")).json();
+      if (usage.today + text.length * NEURONS.ttsPerChar > NEURONS.free) return json({ error: "daily free voice allowance used up" }, 429);
+      const meter = { n: 0 };
+      const mp3 = await aiDeps(env, meter).speakMp3(text.trim(), voice);
+      await toDO("/usage-add", { method: "POST", body: { n: meter.n } });
       return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
     }
     return json({ error: "not found" }, 404);

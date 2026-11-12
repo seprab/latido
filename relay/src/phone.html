@@ -71,7 +71,6 @@ select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(
 
 <nav role="tablist">
   <button role="tab" aria-selected="true" data-tab="voz">Voz</button>
-  <button role="tab" aria-selected="false" data-tab="llamar">Llamar</button>
   <button role="tab" aria-selected="false" data-tab="escribir">Escribir</button>
   <button role="tab" aria-selected="false" data-tab="cohete">Cohete</button>
   <button role="tab" aria-selected="false" data-tab="ia">IA</button>
@@ -415,7 +414,10 @@ function callUi() {
   $("#callState").textContent = { idle: "Listo", calling: "Llamando…", ringing: "Te está llamando", active: "En llamada" }[st];
 }
 
+// Live calls are switched off (voice notes cover it); the code stays for now.
+const CALLS_ENABLED = false;
 function connectCallSocket() {
+  if (!CALLS_ENABLED) return;
   if (!token || (call.ws && call.ws.readyState <= 1)) return;
   const ws = new WebSocket(`wss://${location.host}/ws`, ["latido", token]);
   ws.binaryType = "arraybuffer";

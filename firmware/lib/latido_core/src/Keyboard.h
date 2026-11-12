@@ -9,7 +9,8 @@ namespace latido {
 class Keyboard {
  public:
   static const int kShift = -1, kPage = -2, kDel = -3, kOk = -4;
-  static const int kTop = 106, kRowH = 26, kKeyW = 32, kBottomY = 210, kBottomH = 30;
+  // Full screen: the typed text on top, then four 40 px rows and the bottom row.
+  static const int kTop = 46, kRowH = 40, kKeyW = 32, kBottomY = 206, kBottomH = 34;
   static const size_t kMaxLen = 64;
 
   enum class Result { None, Typed, Done };

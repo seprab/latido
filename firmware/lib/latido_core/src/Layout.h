@@ -4,6 +4,8 @@
 // so most values here are even.
 #pragma once
 
+#include <cstdint>
+
 namespace latido {
 namespace layout {
 
@@ -24,14 +26,18 @@ static const int kInboxRows = 4;
 static const int kWifiRowH = 36;
 static const int kWifiRows = 5;
 
-// Home screen sound controls, side by side to the right of the big button.
-// Round mute button, half the mic's size (tap: all sound off / on).
-static const int kMuteBtnX = 246, kMuteBtnY = 100, kMuteBtnR = 24, kMuteBtnHitR = 28;
-// Vertical volume slider at the right edge (top = loudest). Drag anywhere in the hit box.
-static const int kVolX = 298, kVolY0 = 52, kVolY1 = 148;
-static const int kVolHitX0 = 278, kVolHitX1 = 320, kVolHitY0 = 36, kVolHitY1 = 162;
+// Volume slider on the home screen, right of the big button (top = loudest; all the
+// way down = silent). Drag anywhere in the hit box.
+static const int kVolX = 268, kVolY0 = 44, kVolY1 = 140;
+static const int kVolHitX0 = 230, kVolHitX1 = 310, kVolHitY0 = 32, kVolHitY1 = 156;
 static const int kVolumeSteps = 10;
 static const int kVolumeDefault = 7;
+
+// Status bar, right side (signal + battery): tap on the home screen to change Wi-Fi.
+static const int kWifiTapX0 = 236, kWifiTapY1 = 30;
+
+// Received messages are removed from the inbox this long after they arrived.
+static const int64_t kInboxKeepS = 48 * 3600;
 
 // Chispa conversation view: text area between the status bar and the hint row
 static const int kAskTextTop = 30;

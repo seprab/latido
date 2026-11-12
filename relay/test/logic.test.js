@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chatText, cleanForSpeech, decode, MemoryStore, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
+import { chatText, cleanForSpeech, decode, MemoryStore, NEURONS, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, toVoicePcm } from "../src/adpcm.js";
 
 const shared = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../shared/${f}`, import.meta.url)), "utf8"));
@@ -360,4 +360,42 @@ test("follow-up questions get the earlier turns of the same conversation", async
   const r = await runAsk(deps, { wav: null, name: "Chispa", history });
   assert.equal(r.status, "ok");
   assert.deepEqual(seen, history);
+});
+
+test("voice files expire 48 h after the other device received them", async () => {
+  const { relay, plug, advance } = setup();
+  await plug("papa");
+  await plug("hijo");
+  await relay.voiceUploaded("papa", { id: "v1", ms: 3000 });
+  await relay.voiceUploaded("papa", { id: "v2", ms: 3000 });
+  assert.deepEqual(await relay.expiredBlobs(), []);
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "delivered" }));
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen" }));  // doesn't restart the clock
+  advance(47 * 3600_000);
+  assert.deepEqual(await relay.expiredBlobs(), []);
+  advance(3600_000);
+  assert.deepEqual(await relay.expiredBlobs(), ["v1"]);       // v2 was never received: kept
+  assert.deepEqual(await relay.expiredBlobs(), []);           // and only once
+});
+
+test("usage: counted per UTC day; questions stop before the free allowance", async () => {
+  const { relay, advance } = setup();
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+  await relay.addUsage(NEURONS.free - NEURONS.askReserve - 10);
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+  await relay.addUsage(20);
+  assert.deepEqual(await relay.aiCheck("hijo"), { ok: false, reason: "budget" });
+  assert.deepEqual(await relay.aiCheck("papa"), { ok: false, reason: "budget" });
+  let u = await relay.usage();
+  assert.equal(u.today, NEURONS.free - NEURONS.askReserve + 10);
+  assert.equal(u.month_cents, 500);
+  assert.equal(u.questions, 2);
+  await relay.addUsage(NEURONS.askReserve + 990);     // went 1,000 over
+  u = await relay.usage();
+  assert.equal(u.month_over, 1000);
+  assert.equal(u.month_cents, 501);
+  advance(24 * 3600_000);                              // new UTC day: allowance is back
+  assert.equal((await relay.usage()).today, 0);
+  assert.equal((await relay.aiCheck("hijo")).ok, true);
+  assert.equal((await relay.usage()).month_over, 1000);
 });
