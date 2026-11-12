@@ -749,7 +749,7 @@ void Renderer::usageScreen(const App& app) {
   const ViewModel& v = app.view();
   text("USO DE LA IA HOY", 80, 14, '4', 1, 1);
   if (!v.usage.loaded) text(v.usage.failed ? "NO SE PUDO LEER" : "CARGANDO...", 80, 56, v.usage.failed ? '3' : '7', 1, 1);
-  hints("RECARGAR", "SALIR", "");
+  hints("", "SALIR", "");
 }
 
 void Renderer::updating(const App& app) {

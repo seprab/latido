@@ -68,7 +68,7 @@ static App makeApp(uint32_t seed, bool connected = true, bool calls = true) {
   return app;
 }
 
-static std::string incomingVoice(const char* id, int ms = 3000) {
+static std::string incomingVoice(const char* id, int ms = 3000, int64_t ts = 1761400000) {
   Frame f;
   f.type = FrameType::Msg;
   f.id = id;
@@ -77,7 +77,7 @@ static std::string incomingVoice(const char* id, int ms = 3000) {
   f.kind = Kind::Voice;
   f.blob = id;
   f.ms = ms;
-  f.ts = 1761400000;
+  f.ts = ts;
   return encodeFrame(f);
 }
 
@@ -587,8 +587,9 @@ void test_papa_c_shows_usage() {
   app.onUsage(u);
   TEST_ASSERT_TRUE(app.view().usage.loaded);
   TEST_ASSERT_EQUAL(6200, app.view().usage.today);
-  app.onButton(Btn::A, 200);                              // refresh
-  TEST_ASSERT_TRUE(has(drain(app), EffectType::FetchUsage));
+  app.onButton(Btn::A, 200);                              // no refresh button
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::FetchUsage));
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Usage);
   app.onButton(Btn::B, 300);
   TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
 }
@@ -616,6 +617,22 @@ void test_inbox_items_expire_48h_after_arrival() {
   TEST_ASSERT_TRUE(back.loadInbox(saved));
   back.tick(0, 12 * 60, -1, t0 + kInboxKeepS + 3600);
   TEST_ASSERT_EQUAL(0, static_cast<int>(back.inbox().size()));
+}
+
+void test_unsynced_clock_is_ignored() {
+  App app = makeApp(21);
+  const int64_t synced = 1790000000;
+  app.tick(0, 12 * 60, -1, 951709440);                    // RTC before NTP: Feb 2000
+  TEST_ASSERT_EQUAL(0, static_cast<int>(app.view().nowEpoch));
+  app.onFrame(incomingVoice("early", 3000, synced - 10), 10);  // ts: relay's send time
+  app.onButton(Btn::B, 20);
+  app.onButton(Btn::B, 30);
+  if (app.view().screen != Screen::Home) app.onButton(Btn::B, 40);
+  drain(app);
+  app.tick(100, 12 * 60, -1, synced);                     // NTP arrives: the early note must stay
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.inbox().size()));
+  app.tick(200, 12 * 60, -1, synced - 10 + kInboxKeepS);  // 48 h after the relay sent it
+  TEST_ASSERT_EQUAL(0, static_cast<int>(app.inbox().size()));
 }
 
 void test_prize_preview_is_never_kept() {
@@ -1265,6 +1282,7 @@ int main(int, char**) {
   RUN_TEST(test_without_calls_b_opens_prizes_and_rings_are_declined);
   RUN_TEST(test_papa_c_shows_usage);
   RUN_TEST(test_inbox_items_expire_48h_after_arrival);
+  RUN_TEST(test_unsynced_clock_is_ignored);
   RUN_TEST(test_prize_preview_is_never_kept);
   RUN_TEST(test_ai_hidden_when_disabled_or_bedtime);
   RUN_TEST(test_kill_switch_closes_the_ai_screen);

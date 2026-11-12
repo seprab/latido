@@ -309,8 +309,8 @@ void App::onButton(Btn b, uint32_t now) {
       }
       break;
     case Screen::Usage:
-      if (b == Btn::A) { vm_.usage.loaded = false; vm_.usage.failed = false; emit(EffectType::FetchUsage); }
-      else if (b == Btn::B) go(Screen::Home, now);
+      // Read fresh each time the screen opens; B is the only button here.
+      if (b == Btn::B) go(Screen::Home, now);
       else return;
       break;
     case Screen::Recording:
@@ -1053,7 +1053,7 @@ void App::setUpdate(bool active, float progress, uint32_t now) {
 void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
   now = mono(now);
   vm_.nowMs = now;
-  if (epoch > 0) vm_.nowEpoch = epoch;
+  if (epoch >= kEpochValid) vm_.nowEpoch = epoch;
   vm_.myMinute = myMinute;
   vm_.peerMinute = peerMinute;
   vm_.quiet = isQuietAt(myMinute);

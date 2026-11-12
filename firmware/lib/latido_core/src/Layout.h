@@ -38,6 +38,8 @@ static const int kWifiTapX0 = 236, kWifiTapY1 = 30;
 
 // Received messages are removed from the inbox this long after they arrived.
 static const int64_t kInboxKeepS = 48 * 3600;
+// Before NTP syncs, the clock reads around the year 2000; anything earlier than this is ignored.
+static const int64_t kEpochValid = 1700000000;  // Nov 2023
 
 // Chispa conversation view: text area between the status bar and the hint row
 static const int kAskTextTop = 30;
