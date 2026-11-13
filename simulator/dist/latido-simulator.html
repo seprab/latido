@@ -1403,6 +1403,21 @@ class RelayCore {
     return next ? pool.find((c) => c.id === next) : null;
   }
 
+  // One-off handover reset: rocket back to the start and every queued message gone.
+  // Refuses once any coupon exists, because coupons are never taken away.
+  async resetForHandover() {
+    if (Object.keys(await this.coupons()).length) return { error: "coupons exist: refusing to reset" };
+    const b = newBond(this.now());
+    await this.store.put("bond", b);
+    let cleared = 0;
+    for (const prefix of ["q:", "seenack:", "expire:"]) {
+      for (const [key] of await this.store.list(prefix)) { await this.store.delete(key); cleared++; }
+    }
+    await this.broadcastBond(b);
+    this.log(`handover reset: rocket restarted, ${cleared} keys cleared`);
+    return { ok: true, cleared };
+  }
+
   async rerollNext() {
     const pool = await this.pool();
     const current = await this.store.get("next");

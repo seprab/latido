@@ -399,3 +399,20 @@ test("usage: counted per UTC day; questions stop before the free allowance", asy
   assert.equal((await relay.aiCheck("hijo")).ok, true);
   assert.equal((await relay.usage()).month_over, 1000);
 });
+
+test("handover reset restarts the rocket and clears queues, but never takes coupons", async () => {
+  const { relay, inbox, plug, advance } = setup();
+  await relay.phoneSend({ kind: "heart", lvl: 1 });           // queued for an offline hijo
+  await relay.store.put("bond", { ...(await relay.loadBond()), pos: 438, fuel: 94, trips: 1 });
+  await plug("papa");
+  inbox.papa.length = 0;
+  const r = await relay.resetForHandover();
+  assert.equal(r.ok, true);
+  const b = await relay.loadBond();
+  assert.equal(b.pos, 0);
+  assert.equal(b.trips, 0);
+  assert.equal(ofType(inbox.papa, "bond").at(-1).pos, 0);    // devices see it at once
+  assert.equal((await relay.status()).hijo.queued, 0);
+  await relay.store.put("coupons", { c1: { id: "c1", state: "wallet" } });
+  assert.ok((await relay.resetForHandover()).error);
+});

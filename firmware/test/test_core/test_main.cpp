@@ -635,6 +635,19 @@ void test_unsynced_clock_is_ignored() {
   TEST_ASSERT_EQUAL(0, static_cast<int>(app.inbox().size()));
 }
 
+void test_clear_inbox_empties_and_persists() {
+  App app = makeApp(22);
+  app.onFrame(incomingVoice("x1"), 10);
+  app.onFrame(incomingVoice("x2"), 20);
+  drain(app);
+  TEST_ASSERT_TRUE(app.inbox().size() >= 1);
+  app.clearInbox(30);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(app.inbox().size()));
+  TEST_ASSERT_EQUAL(0, app.unread());
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Persist));
+}
+
 void test_prize_preview_is_never_kept() {
   App app = makeApp(20);
   app.tick(0, 12 * 60, -1);
@@ -1283,6 +1296,7 @@ int main(int, char**) {
   RUN_TEST(test_papa_c_shows_usage);
   RUN_TEST(test_inbox_items_expire_48h_after_arrival);
   RUN_TEST(test_unsynced_clock_is_ignored);
+  RUN_TEST(test_clear_inbox_empties_and_persists);
   RUN_TEST(test_prize_preview_is_never_kept);
   RUN_TEST(test_ai_hidden_when_disabled_or_bedtime);
   RUN_TEST(test_kill_switch_closes_the_ai_screen);

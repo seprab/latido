@@ -245,6 +245,7 @@ export class Pair {
       case "/bond":
         return request.method === "POST" ? reply(await this.core.setBond(await body())) : json(await this.core.bondStatus());
       case "/bond-reroll": return reply(await this.core.rerollNext());
+      case "/reset": return reply(await this.core.resetForHandover());
       case "/decide": { const b = await body(); return reply(await this.core.decide(b.id, !!b.accept, b.note)); }
       case "/pool": return request.method === "POST" ? reply(await this.core.addPoolItem(await body())) : json(await this.core.pool());
       case "/pool-update": { const b = await body(); return reply(await this.core.updatePoolItem(b.id, b)); }
@@ -388,6 +389,18 @@ export default {
     const jsonBody = () => request.json().catch(() => ({}));
     if (path === "/bond") return request.method === "POST" ? toDO("/bond", { method: "POST", body: await jsonBody() }) : toDO("/bond");
     if (path === "/bond/reroll" && request.method === "POST") return toDO("/bond-reroll", { method: "POST" });
+    if (path === "/reset" && request.method === "POST") {
+      if ((await jsonBody()).confirm !== "reset") return json({ error: 'send {"confirm":"reset"}' }, 400);
+      const r = await (await toDO("/reset", { method: "POST" })).json();
+      if (r.error) return json(r, 409);
+      let voices = 0, cursor;
+      do {  // every voice note goes too (all received ones were test notes)
+        const page = await env.BLOBS.list({ prefix: "voice/", cursor });
+        if (page.objects.length) { await env.BLOBS.delete(page.objects.map((o) => o.key)); voices += page.objects.length; }
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      return json({ ...r, voices });
+    }
     const coupon = path.match(/^\/coupons\/([A-Za-z0-9_-]{1,24})$/);
     if (coupon && request.method === "POST") return toDO("/decide", { method: "POST", body: { ...(await jsonBody()), id: coupon[1] } });
     if (path === "/pool") return request.method === "POST" ? toDO("/pool", { method: "POST", body: await jsonBody() }) : toDO("/pool");

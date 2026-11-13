@@ -795,6 +795,18 @@ void App::expireInbox() {
   }
 }
 
+void App::clearInbox(uint32_t now) {
+  now = mono(now);
+  inbox_.clear();
+  vm_.inboxPage = 0;
+  Screen s = vm_.screen;
+  if (s == Screen::Inbox || s == Screen::Player || s == Screen::Incoming) {
+    emit(EffectType::StopPlay);
+    go(Screen::Home, now);
+  }
+  emit(EffectType::Persist);
+}
+
 void App::previewGift(const std::string& title, int tier, uint32_t now) {
   now = mono(now);
   endDemo();

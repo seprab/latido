@@ -937,6 +937,7 @@ void dumpScreen() {
 //   "down X Y" / "up X Y"    touch the screen at panel coordinates (320x240)
 //   "move X Y"               drag a held finger (volume slider)
 //   "demo"                   show what a prize looks like (nothing is kept)
+//   "wipe"                   empty this device's inbox (before handing it over)
 //   "shot"                   dump the current frame (see dumpScreen)
 void readSerialCommands(uint32_t now) {
   static char line[32];
@@ -958,6 +959,7 @@ void readSerialCommands(uint32_t now) {
     else if (sscanf(line, "down %d %d", &x, &y) == 2) app->onTouch(Touch::Down, x, y, now);
     else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
     else if (sscanf(line, "move %d %d", &x, &y) == 2) app->onTouch(Touch::Move, x, y, now);
+    else if (!strcmp(line, "wipe")) app->clearInbox(now);
     else if (!strcmp(line, "demo")) app->previewGift("Cocinar la misma receta por videollamada", 1, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
     LOGF("serial: %s", line);

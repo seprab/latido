@@ -276,6 +276,7 @@ class App {
   int wifiPages() const;
 
   std::string serializeInbox() const;
+  void clearInbox(uint32_t now);  // serial "wipe": empty inbox before handing a device over
   bool loadInbox(const std::string& data);
 
   int inboxRowAt(int x, int y) const;  // absolute inbox index or -1
