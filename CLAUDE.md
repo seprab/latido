@@ -18,25 +18,23 @@ on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
 
 ## Where things stand
 
+- Both devices run the firmware built from this repo (`pio run -e hijo|papa`); `main.cpp`
+  and `Renderer.cpp` compile cleanly against the real libraries and were tested on the
+  hardware in Bogotá (Nov 2026): home carousel, volume, Wi-Fi setup, Chispa end to end.
 - `firmware/lib/latido_core/` is pure C++ (protocol, App state machine, ADPCM codec,
-  keyboard, animation math). It is unit tested: 47 tests, passing under ASan/UBSan.
-- `firmware/src/main.cpp` and `firmware/src/Renderer.cpp` have NEVER been compiled
-  against the real libraries. They were only syntax-checked against stub headers.
-  **The first real `pio run` is expected to fail in places. Fixing those errors is
-  the main job now.** Likely trouble spots:
-  - M5Unified `M5.Mic` chunked recording, and switching mic <-> speaker (they share
-    the I2S clock pin GPIO0 on the Core2, which is why calls are half-duplex)
-  - `M5.Speaker.playRaw` queueing (`isPlaying(ch)` semantics), call playback on channel 2
-  - ESP8266Audio MP3 playback (AudioOutputM5 adapter in main.cpp) for Chispa's answers
-  - links2004/WebSockets: `beginSSL` / `beginSslWithCA`, `setExtraHeaders` order, `sendBIN`
-  - HTTPClient `collectHeaders` / `sendRequest` overloads; efont names (`efontJA_14/16/24`)
-  - `pushRotateZoom` for the 2x pixel-art scaling; `fillArc`; `qrcode` is no longer used
-- `relay/` (Cloudflare Worker + Durable Object) has 58 passing tests (`npm test`)
-  but has not been deployed yet. Workers AI model output shapes (Whisper, Llama Guard,
-  MeloTTS) are handled defensively but unverified.
+  keyboard, animation math), unit tested under ASan/UBSan (`pio test -e native`).
+- `relay/` (Cloudflare Worker + Durable Object) is deployed at latido.ponderly.co
+  (`npx wrangler deploy`, logs with `npx wrangler tail`); `npm test` must stay green.
 - `simulator/` runs the same App logic (JS port) + the real relay code in a browser;
   `node simulator/test/e2e.test.mjs` checks flows and renders every screen.
 - The phone web app (`relay/src/phone.html`, served at /app) is syntax-checked only.
+- Field notes: behind a phone hotspot the ESP32 needs Wi-Fi power save off while the
+  screen is on (it was 17 s per TLS handshake and ~3 KB/s otherwise), and TLS
+  handshakes are capped at 15 s so one stalled request can't block the net task.
+  `tools/serial_log.py <port> logs/<role>.log` records a device without resetting it;
+  any main-loop pass over 250 ms logs `slow loop`.
+- Known issue: the relay WebSocket (re)connect runs on the UI loop and can freeze the
+  screen for 1-5 s on a slow link; fixing it means moving the socket to its own task.
 
 ## Rules that must not change without asking Sergio
 
