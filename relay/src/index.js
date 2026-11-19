@@ -9,7 +9,7 @@
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
 //   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
 //   GET|POST /bond, POST /bond/reroll, POST /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
-import { chatText, isValidId, NEURONS, parseGuard, RelayCore, runAsk, SPOKEN } from "./logic.js";
+import { chatText, isValidId, joinSpeech, NEURONS, parseGuard, RelayCore, runAsk, splitForSpeech, SPOKEN } from "./logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, wavToVoicePcm } from "./adpcm.js";
 import { PHONE_PAGE } from "./generated/phone_page.js";
 
@@ -137,10 +137,14 @@ function aiDeps(env, meter = { n: 0 }) {
     speak: async (text) => {
       const make = async () => {
         spend(text.length * NEURONS.ttsPerChar);
-        const wav = await toBytes(await env.AI.run(MODELS.tts, { text, speaker: VOICE, encoding: "linear16", container: "wav", sample_rate: 16000 }));
-        const v = wavToVoicePcm(wav);
-        if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
-        return adpcmEncode(v.pcm);
+        // A few sentences per request, all at once (see splitForSpeech); any failed piece fails the whole.
+        const pcms = await Promise.all(splitForSpeech(text).map(async (part) => {
+          const wav = await toBytes(await env.AI.run(MODELS.tts, { text: part, speaker: VOICE, encoding: "linear16", container: "wav", sample_rate: 16000 }));
+          const v = wavToVoicePcm(wav);
+          if (!v || !v.pcm.length) throw new Error("tts returned no usable audio");
+          return v.pcm;
+        }));
+        return adpcmEncode(joinSpeech(pcms));
       };
       return FIXED.has(text) ? cachedSpeech(env, text, make) : make();
     },
@@ -292,7 +296,7 @@ export class Pair {
 // ---------------------------------------------------------------- Worker entry
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/") return new Response("Latido relay is running.\n");
@@ -344,20 +348,30 @@ export default {
       const deps = aiDeps(env, meter);
       const sid = request.headers.get("x-ask-session") || "";
       const session = /^[A-Za-z0-9_-]{1,32}$/.test(sid) ? sid : "";  // follow-ups share it
-      const check = await (await toDO("/ai-check", { method: "POST", role: who, body: { session } })).json();
+      // The permission check (hours, daily limit, kill switch) runs while the recording
+      // is still arriving; nothing reaches a model before it says yes.
+      const [check, body] = await Promise.all([
+        toDO("/ai-check", { method: "POST", role: who, body: { session } }).then((res) => res.json()),
+        request.arrayBuffer(),
+      ]);
+      // Bookkeeping after the answer is on its way. The log entry is written before the
+      // device can ask a follow-up (that needs a new recording), so history stays complete.
+      const later = (p) => (ctx && ctx.waitUntil ? ctx.waitUntil(p.catch((e) => console.log(`ask bookkeeping: ${e.message}`))) : p);
       if (!check.ok) {
         const answer = SPOKEN[check.reason] || SPOKEN.off;
         const audio = await deps.speak(answer);
-        await toDO("/usage-add", { method: "POST", body: { n: meter.n } });
+        await later(toDO("/usage-add", { method: "POST", body: { n: meter.n } }));
         return audioResponse(audio, check.reason, "", answer);
       }
-      const bytes = new Uint8Array(await request.arrayBuffer());
+      const bytes = new Uint8Array(body);
       const info = adpcmInfo(bytes);
       if (!info || info.ms > MAX_ASK_MS) return json({ error: "body must be a LAD1 recording up to 15 s" }, 400);
       const { pcm, rate } = adpcmDecode(bytes);
       const r = await runAsk(deps, { wav: pcmToWav(pcm, rate), name: check.settings.ai_name, history: check.history || [] });
-      await toDO("/ai-log", { method: "POST", role: who, body: { role: who, status: r.status, q: r.question, a: r.answer, session } });
-      await toDO("/usage-add", { method: "POST", body: { n: meter.n } });
+      await later(Promise.all([
+        toDO("/ai-log", { method: "POST", role: who, body: { role: who, status: r.status, q: r.question, a: r.answer, session } }),
+        toDO("/usage-add", { method: "POST", body: { n: meter.n } }),
+      ]));
       if (!r.audio) return json({ error: "speech failed", status: r.status, answer: r.answer }, 502);
       return audioResponse(r.audio, r.status, r.question, r.answer);
     }

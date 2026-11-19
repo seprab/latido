@@ -38,3 +38,36 @@ test("the phone app page is served without a token", async () => {
   assert.equal(r.status, 200);
   assert.match(await r.text(), /Latido/);
 });
+
+test("/ask answers without waiting for the log and usage writes", async () => {
+  const { adpcmEncode, pcmToWav, adpcmInfo } = await import("../src/adpcm.js");
+  const pcm = Int16Array.from({ length: 16000 }, (_, i) => Math.round(8000 * Math.sin(i / 6)));
+  const doCalls = [];
+  const aiEnv = {
+    ...env,
+    PAIR: { idFromName: () => "id", get: () => ({ fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      doCalls.push(path);
+      if (path === "/ai-check") return new Response(JSON.stringify({ ok: true, settings: { ai_name: "Chispa" }, history: [] }));
+      return new Response("{}");
+    } }) },
+    AI: { run: async (model) => {
+      if (model.includes("whisper")) return { text: "¿Por qué el cielo es azul?" };
+      if (model.includes("guard")) return { response: "safe" };
+      if (model.includes("aura")) return pcmToWav(pcm.subarray(0, 1600), 16000);
+      return { response: "Porque la luz azul rebota más en el aire." };
+    } },
+  };
+  const waited = [];
+  const ctx = { waitUntil: (p) => waited.push(p) };
+  const r = await worker.fetch(new Request("https://latido.ponderly.co/ask", {
+    method: "POST", headers: { authorization: `Bearer ${env.TOKEN_HIJO}`, "x-ask-session": "s1" }, body: adpcmEncode(pcm),
+  }), aiEnv, ctx);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-status"), "ok");
+  assert.equal(decodeURIComponent(r.headers.get("x-answer")), "Porque la luz azul rebota más en el aire.");
+  assert.equal(adpcmInfo(new Uint8Array(await r.arrayBuffer())).ms, 100);
+  assert.equal(waited.length, 1, "bookkeeping handed to waitUntil");
+  await Promise.all(waited);
+  assert.deepEqual(doCalls.sort(), ["/ai-check", "/ai-log", "/usage-add"]);
+});

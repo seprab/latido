@@ -222,6 +222,45 @@ export function parseGuard(result) {
   throw new Error("unrecognized guard output");
 }
 
+// Speech for a long answer is made a few sentences at a time, all at once, then joined:
+// the wait becomes that of the longest piece instead of the whole answer (8.4 s -> ~3 s
+// for a 300-character answer). Pieces are whole sentences, at least minLen characters
+// (short ones merge with the next), and at most maxParts of them.
+export function splitForSpeech(text, { minLen = 60, maxParts = 4 } = {}) {
+  const t = String(text || "").trim();
+  if (!t) return [];
+  const sentences = t.match(/[^.!?…]+(?:[.!?…]+["'”»)]*|$)/g).map((x) => x.trim()).filter(Boolean);
+  const parts = [];
+  for (const sn of sentences) {
+    if (parts.length && parts[parts.length - 1].length < minLen) parts[parts.length - 1] += " " + sn;
+    else parts.push(sn);
+  }
+  if (parts.length > 1 && parts[parts.length - 1].length < minLen / 2) parts[parts.length - 2] += " " + parts.pop();
+  while (parts.length > maxParts) {  // merge the shortest neighbouring pair
+    let best = 0;
+    for (let i = 1; i < parts.length - 1; i++) if (parts[i].length + parts[i + 1].length < parts[best].length + parts[best + 1].length) best = i;
+    parts.splice(best, 2, parts[best] + " " + parts[best + 1]);
+  }
+  return parts;
+}
+
+// Joins the spoken pieces back into one clip: each piece's leading and trailing
+// silence is trimmed to a short pad, and pieces are separated by a sentence-sized gap.
+export function joinSpeech(pcms, rate = 16000, { gapMs = 180, padMs = 40, threshold = 300 } = {}) {
+  if (pcms.length === 1) return pcms[0];
+  const pad = Math.round((rate * padMs) / 1000), gap = Math.round((rate * gapMs) / 1000);
+  const trimmed = pcms.map((pcm) => {
+    let a = 0, b = pcm.length;
+    while (a < b && Math.abs(pcm[a]) < threshold) a++;
+    while (b > a && Math.abs(pcm[b - 1]) < threshold) b--;
+    return pcm.subarray(Math.max(0, a - pad), Math.min(pcm.length, b + pad));
+  });
+  const out = new Int16Array(trimmed.reduce((n, x) => n + x.length, 0) + gap * (trimmed.length - 1));
+  let o = 0;
+  trimmed.forEach((x, i) => { if (i) o += gap; out.set(x, o); o += x.length; });
+  return out;
+}
+
 // Makes model output safe to speak: no markdown, no emoji, bounded length.
 export function cleanForSpeech(text, max = 600) {
   let t = String(text || "")
@@ -249,22 +288,37 @@ export async function runAsk(deps, { wav, name, history = [] }) {
   let question = "";
   let status = "ok";
   let answer;
+  let early = null;  // speech started before the answer was cleared
+  const steps = [];  // "transcribe 1234" ...: where the time went, for the log
+  let tStep = t0;
+  const lap = (name) => { const n = Date.now(); steps.push(`${name} ${n - tStep}`); tStep = n; };
   try {
     question = cleanForSpeech(await deps.transcribe(wav), 300);
+    lap("transcribe");
     if (question.replace(/[^\p{L}\p{N}]/gu, "").length < 2) {
       status = "unheard";
       answer = SPOKEN.unheard;
     } else {
       step = "guard question";
-      if (!(await deps.guard(question)).safe) {
+      const safeQuestion = (await deps.guard(question)).safe;
+      lap("guard-q");
+      if (!safeQuestion) {
         status = "redirect";
         answer = SPOKEN.redirect;
       } else {
         step = "chat";
         const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question, history));
+        lap("chat");
         if (!raw) throw new Error("empty answer");
         step = "guard answer";
-        if (!(await deps.guard(question, raw)).safe) {
+        // Speech is made while Llama Guard checks the answer, so the two waits overlap.
+        // The audio leaves this function only if the check passes; an unsafe answer,
+        // or a check that fails, throws it away (fail closed, as before).
+        early = { text: raw, audio: deps.speak(raw) };
+        early.audio.catch(() => {});  // a failure is handled where it is awaited
+        const safeAnswer = (await deps.guard(question, raw)).safe;
+        lap("guard-a");
+        if (!safeAnswer) {
           status = "redirect";
           answer = SPOKEN.redirect;
         } else {
@@ -280,12 +334,12 @@ export async function runAsk(deps, { wav, name, history = [] }) {
   const tThink = Date.now();
   let audio = null;
   try {
-    audio = await deps.speak(answer);
+    audio = await (status === "ok" && early && early.text === answer ? early.audio : deps.speak(answer));
   } catch (e) {
     log(`ask failed at speak: ${e && e.message}`);
     if (status === "ok") status = "error";
   }
-  log(`ask ${status} in ${tThink - t0} ms + speech ${Date.now() - tThink} ms`);
+  log(`ask ${status} in ${tThink - t0} ms + speech ${Date.now() - tThink} ms (${steps.join(", ")}; ${answer.length} chars)`);
   return { status, question, answer, audio };
 }
 

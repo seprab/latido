@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chatText, cleanForSpeech, decode, MemoryStore, NEURONS, parseGuard, RelayCore, runAsk, SPOKEN } from "../src/logic.js";
+import { chatText, cleanForSpeech, decode, joinSpeech, MemoryStore, NEURONS, parseGuard, RelayCore, runAsk, splitForSpeech, SPOKEN } from "../src/logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, toVoicePcm } from "../src/adpcm.js";
 
 const shared = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../shared/${f}`, import.meta.url)), "utf8"));
@@ -264,6 +264,53 @@ test("ask: fails closed when the safety check breaks", async () => {
   assert.equal(deps.calls.length, 0);
 });
 
+test("ask: speech is made while the answer is checked, and kept only if it passes", async () => {
+  const order = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const deps = fakeDeps({
+    guard: async (q, a) => { if (a === undefined) return { safe: true }; order.push("guard start"); await gate; order.push("guard done"); return { safe: true }; },
+    speak: async (t) => { order.push("speak"); return new TextEncoder().encode(`mp3:${t}`); },
+  });
+  const pending = runAsk(deps, { wav: null, name: "Chispa" });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(order, ["speak", "guard start"], "speech starts before the check finishes");
+  release();
+  const r = await pending;
+  assert.equal(r.status, "ok");
+  assert.ok(new TextDecoder().decode(r.audio).startsWith("mp3:Porque"));
+  assert.equal(order.filter((x) => x === "speak").length, 1, "spoken once");
+});
+
+test("ask: an unsafe answer's early speech is thrown away", async () => {
+  const spoken = [];
+  const deps = fakeDeps({
+    guard: async (q, a) => ({ safe: a === undefined }),
+    speak: async (t) => { spoken.push(t); return new TextEncoder().encode(`mp3:${t}`); },
+  });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "redirect");
+  assert.equal(new TextDecoder().decode(r.audio), `mp3:${SPOKEN.redirect}`);
+  assert.equal(spoken.at(-1), SPOKEN.redirect);
+});
+
+test("ask: a broken answer check still fails closed", async () => {
+  const deps = fakeDeps({
+    guard: async (q, a) => { if (a !== undefined) throw new Error("guard down"); return { safe: true }; },
+    speak: async (t) => new TextEncoder().encode(`mp3:${t}`),
+  });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "error");
+  assert.equal(new TextDecoder().decode(r.audio), `mp3:${SPOKEN.error}`);
+});
+
+test("ask: if the early speech fails the answer is an error", async () => {
+  const deps = fakeDeps({ speak: async () => { throw new Error("tts down"); } });
+  const r = await runAsk(deps, { wav: null, name: "Chispa" });
+  assert.equal(r.status, "error");
+  assert.equal(r.audio, null);
+});
+
 test("ask: silence or mumbling asks him to try again", async () => {
   const r = await runAsk(fakeDeps({ transcribe: async () => " . " }), { wav: null, name: "Chispa" });
   assert.equal(r.status, "unheard");
@@ -415,4 +462,31 @@ test("handover reset restarts the rocket and clears queues, but never takes coup
   assert.equal((await relay.status()).hijo.queued, 0);
   await relay.store.put("coupons", { c1: { id: "c1", state: "wallet" } });
   assert.ok((await relay.resetForHandover()).error);
+});
+
+test("long answers are spoken in a few whole-sentence pieces", () => {
+  assert.deepEqual(splitForSpeech(""), []);
+  assert.deepEqual(splitForSpeech("¡Hola!"), ["¡Hola!"]);
+  const a = "El cielo es azul porque la luz del sol choca con el aire. " +
+    "La luz azul rebota mucho más que la roja, así que la vemos por todas partes. " +
+    "¡Por eso al atardecer se ve naranja! ¿Sabías que en Marte el atardecer es azul? " +
+    "Es al revés que en la Tierra. Increíble, ¿no?";
+  const parts = splitForSpeech(a);
+  assert.ok(parts.length >= 2 && parts.length <= 4, `${parts.length} parts`);
+  assert.equal(parts.join(" "), a.replace(/\s+/g, " ").trim(), "nothing lost or reordered");
+  for (const p of parts.slice(0, -1)) assert.ok(p.length >= 60, p);
+  for (const p of parts) assert.match(p, /[.!?…]$/, "cut only at sentence ends");
+  assert.ok(splitForSpeech(a, { maxParts: 2 }).length === 2);
+  assert.equal(splitForSpeech("Sin punto final y corto").length, 1);
+});
+
+test("spoken pieces are joined with trimmed silence and a short gap", () => {
+  const tone = (n) => Int16Array.from({ length: n }, (_, i) => Math.round(5000 * Math.sin(i / 3)) || 1000);
+  const quiet = (n) => new Int16Array(n);
+  const piece = (n) => { const x = new Int16Array(4000 + n); x.set(tone(n), 2000); return x; };  // 2000 silent samples each side
+  const one = piece(1600);
+  assert.equal(joinSpeech([one]), one, "a single piece is untouched");
+  const out = joinSpeech([piece(1600), piece(800)], 16000, { gapMs: 100, padMs: 10 });
+  assert.equal(out.length, (1600 + 320) + 1600 + (800 + 320));
+  assert.deepEqual(Array.from(out.subarray(1920, 1920 + 1600)), Array.from(quiet(1600)), "the gap is silent");
 });
