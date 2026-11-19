@@ -1,5 +1,6 @@
 #include "Renderer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -80,7 +81,7 @@ bool Renderer::begin() {
 
 // ---------------------------------------------------------------- primitives
 
-void Renderer::rect(int x, int y, int w, int h, char k) { lo_.fillRect(x, y, w, h, col(k)); }
+void Renderer::rect(int x, int y, int w, int h, char k) { lo_.fillRect(x + ox_, y, w, h, col(k)); }
 
 void Renderer::circle(int cx, int cy, int r, char k) {
   for (int dy = -r; dy <= r; ++dy) {
@@ -99,7 +100,7 @@ void Renderer::ring(int cx, int cy, int r, char k) {
 void Renderer::line(int x0, int y0, int x1, int y1, char k) {
   int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
   for (int i = 0; i < 400; ++i) {
-    if (x0 >= 0 && x0 < 160) rect(x0, y0, 1, 1, k);
+    if (x0 + ox_ >= 0 && x0 + ox_ < 160) rect(x0, y0, 1, 1, k);
     if (x0 == x1 && y0 == y1) break;
     int e2 = 2 * err;
     if (e2 >= dy) { err += dy; x0 += sx; }
@@ -188,6 +189,13 @@ void Renderer::draw(const App& app) {
     seenGift_ = v.giftMs;
     particles_.burst(80, 100, 20, rng_, 1, 30, 90, 40);
   }
+  // Hearts fly out when the intro's heart appears, and when the goodbye starts.
+  bool intro = v.screen == Screen::Boot && t - v.screenSinceMs >= 1250;
+  if ((intro || v.screen == Screen::PowerOff) && seenScene_ != v.screenSinceMs + 1) {
+    seenScene_ = v.screenSinceMs + 1;
+    if (intro) particles_.burst(80, 52, 18, rng_, 0, 80, 140, 30);  // fast: out of the heart at once
+    else particles_.burst(80, 32, 12, rng_, 0, 15, 45, 60);           // from the top of the heart, floating up
+  }
   if (v.screen == Screen::Gift && t - v.screenSinceMs >= 1600 && burstGift_ != v.giftId) {
     burstGift_ = v.giftId;  // the box bursts open
     particles_.burst(80, 52, 40, rng_, 1, 40, 120, 30);
@@ -214,12 +222,16 @@ void Renderer::draw(const App& app) {
     case Screen::Ringing: ringing(app); break;
     case Screen::InCall: inCall(app); break;
     case Screen::Usage: usageScreen(app); break;
+    case Screen::Boot: bootScene(app); break;
+    case Screen::PowerOff: powerOffScene(app); break;
   }
   particles();
+  bool bare = v.screen == Screen::Boot || v.screen == Screen::PowerOff;
   bool setup = v.screen == Screen::WifiList || v.screen == Screen::WifiPass || v.screen == Screen::WifiJoin ||
                v.screen == Screen::Updating || v.screen == Screen::Gift;  // the coupon needs the room
-  if (!setup) hud(app);
-  toast(app);
+  if (!setup && !bare) hud(app);
+  if (!bare) toast(app);
+  if (v.screen == Screen::PowerOff) powerOffCollapse(app);
 
   lo_.pushRotateZoom(&canvas_, kW / 2, kH / 2, 0, 2, 2);  // nearest-neighbour 2x: the pixel look
   overlay(app);
@@ -234,23 +246,18 @@ void Renderer::background(const App& app) {
   rect(0, 0, 160, 120, '0');
   // Chispa lives in open space: no ground, and a second layer of stars fills the lower half.
   bool space = v.screen == Screen::Ask;
-  if (!space) {
+  bool bare = v.screen == Screen::Boot || v.screen == Screen::PowerOff;
+  int starsShown = v.screen == Screen::Boot ? static_cast<int>(26 * anim::progress(v.screenSinceMs, t, 700)) : 26;
+  if (!space && !bare) {
     rect(0, 84, 160, 36, '1');
     for (int x = 0; x < 160; x += 2) rect(x + ((x / 2) % 2), 82, 1, 1, '1');
   }
   for (int layer = 0; layer < (space ? 2 : 1); ++layer) {
-    for (const auto& s : stars_) {
+    for (int i = 0; i < starsShown; ++i) {
+      const Star& s = stars_[i];
       int sx = layer ? (s.x * 7 + 53) % 160 : s.x, sy = layer ? s.y + 40 : s.y;
       int x = ((sx - static_cast<int>(t / 400)) % 160 + 160) % 160;
       if (sy < 120 && (static_cast<int>(t / 300) + s.p + layer * 4) % 9 > 1) rect(x, sy, 1, 1, s.p % 3 ? 'a' : '7');
-    }
-  }
-  if (v.screen == Screen::Home && !v.quiet) {
-    for (int k = -7; k <= 7; ++k) line(80 + k * 6, 84, 80 + k * 34, 120, '2');
-    float ph = std::fmod(t / 900.f, 1.f);
-    for (int i = 0; i < 6; ++i) {
-      float f = (i + ph) / 6.f;
-      rect(0, 84 + static_cast<int>(std::lround(36 * f * f)), 160, 1, '2');
     }
   }
   if (v.screen == Screen::Recording && (t / 500) % 2 == 0) {
@@ -274,7 +281,7 @@ void Renderer::hud(const App& app) {
     text(b, x + 7, 2, 'a');
   }
   if (v.bond.enabled && v.bond.known) rect(0, 10, 160 * v.bond.fuel / 100, 1, '4');  // shared fuel
-  if (v.volume == 0) {  // silent: a reminder on every screen (the slider is on the home screen)
+  if (v.volume == 0) {  // silent: a reminder on every screen (set on the home screen's volume page)
     rect(112, 4, 2, 3, '7'); rect(114, 3, 1, 5, '7'); rect(115, 2, 1, 7, '7');
     line(117, 3, 121, 7, '3'); line(121, 3, 117, 7, '3');
   }
@@ -324,17 +331,94 @@ void Renderer::particles() {
 
 // ---------------------------------------------------------------- scenes
 
+// Home: a carousel of four pages that slide sideways (record, volume, Wi-Fi, power)
+// and wrap around. The status bar, page dots, neighbour icons, rocket strip and button
+// labels stay put.
 void Renderer::home(const App& app) {
   const ViewModel& v = app.view();
   uint32_t t = v.nowMs;
-  circle(80, 50, 27 + static_cast<int>(std::lround(anim::breathe(t, 2000) * 2)), 'c');
-  circle(80, 50, 24, '3');
-  circle(74, 43, 6, 'c');
-  sprite(art::kMic, 70, 36, 2);
-  soundControls(app);
+  for (int page = 0; page < kHomePages; ++page) {
+    int off = pageOffset(v, page);
+    if (off == kOffscreen) continue;
+    ox_ = off;
+    homePage(app, page);
+  }
+  ox_ = 0;
+  for (int p = 0; p < kHomePages; ++p) rect(80 - kHomePages * 3 + p * 6, 89, 3, 2, p == v.homePage ? '4' : 'a');
+  // Neighbour pages as small icons at the edges (a tap turns the carousel that way).
+  // They nudge outwards now and then so he notices they lead somewhere.
+  int nudge = (t / 150) % 20 == 0 ? 1 : 0;
+  peekIcon((v.homePage + kHomePages - 1) % kHomePages, kPeekCx / 2 - nudge, kHomeBtnY / 2, v.pressedRow == kPressPeekPrev);
+  peekIcon((v.homePage + 1) % kHomePages, 160 - kPeekCx / 2 + nudge, kHomeBtnY / 2, v.pressedRow == kPressPeekNext);
+  if (v.bond.enabled) strip(app);
+  bool papa = app.config().role == Role::Papa;
+  hints("BUZ\xC3\x93N", v.bond.enabled ? "PREMIOS" : "",
+        papa ? "USO" : (v.aiEnabled ? upper(v.aiName).c_str() : ""));
+  badge(27 + textW("BUZ\xC3\x93N") / 2 + 6, app.unread());
+}
+
+int Renderer::pageOffset(const ViewModel& v, int page) const {
+  float e = v.homePageMs ? anim::easeOutCubic(anim::progress(v.homePageMs, v.nowMs, kPageSlideMs)) : 1.f;
+  if (e >= 1.f || v.homePageFrom == v.homePage) return page == v.homePage ? 0 : kOffscreen;
+  int dir = v.homePageDir;  // 1: the new page comes in from the right
+  if (page == v.homePage) return static_cast<int>(std::lround(dir * 160.f * (1.f - e)));
+  if (page == v.homePageFrom) return static_cast<int>(std::lround(-dir * 160.f * e));
+  return kOffscreen;
+}
+
+void Renderer::homePage(const App& app, int page) {
+  switch (page) {
+    case kPageRecord: recordPage(app); break;
+    case kPageVolume: volumePage(app); break;
+    case kPageWifi: wifiPage(app); break;
+    default: powerPage(app); break;
+  }
+}
+
+// A page in miniature (lowres disc of radius 10) for the carousel edges.
+void Renderer::peekIcon(int page, int cx, int cy, bool pressed) {
+  circle(cx, cy, 10, pressed ? '4' : '1');
+  circle(cx, cy, 9, pressed ? '4' : (page == kPageRecord ? '3' : '2'));
+  char k = pressed ? 'b' : '7';
+  switch (page) {
+    case kPageRecord:
+      sprite(art::kMic, cx - 5, cy - 7);
+      break;
+    case kPageVolume:  // speaker and one sound wave
+      rect(cx - 5, cy - 2, 3, 5, k);
+      for (int i = 0; i < 4; ++i) rect(cx - 2 + i, cy - 2 - i, 1, 5 + 2 * i, k);
+      rect(cx + 4, cy - 2, 1, 5, k);
+      rect(cx + 6, cy - 4, 1, 9, k);
+      break;
+    case kPageWifi:  // two arcs over a dot
+      for (int r = 3; r <= 7; r += 4)
+        for (int a = 225; a <= 315; a += 8) {
+          float rad = a * anim::kPi / 180.f;
+          rect(cx + static_cast<int>(std::lround(std::cos(rad) * r)), cy + 4 + static_cast<int>(std::lround(std::sin(rad) * r)), 1, 1, k);
+        }
+      rect(cx, cy + 3, 2, 2, k);
+      break;
+    default:  // power: a broken ring and a bar
+      for (int a = 0; a < 360; a += 15) {
+        if (a > 240 && a < 300) continue;
+        float rad = a * anim::kPi / 180.f;
+        rect(cx + static_cast<int>(std::lround(std::cos(rad) * 5)), cy + 1 + static_cast<int>(std::lround(std::sin(rad) * 5)), 1, 1, k);
+      }
+      rect(cx, cy - 6, 1, 6, k);
+      break;
+  }
+}
+
+void Renderer::recordPage(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t t = v.nowMs;
+  circle(80, kHomeBtnY / 2, 23 + static_cast<int>(std::lround(anim::breathe(t, 2000) * 2)), 'c');
+  circle(80, kHomeBtnY / 2, 21, '3');
+  circle(74, kHomeBtnY / 2 - 6, 5, 'c');
+  sprite(art::kMic, 70, kHomeBtnY / 2 - 14, 2);
   if (v.lastSend.startMs && t - v.lastSend.startMs < 900) {
     float e = anim::easeInCubic(anim::progress(v.lastSend.startMs, t, 900));
-    int y = static_cast<int>(std::lround(anim::lerp(46.f, -20.f, e)));
+    int y = static_cast<int>(std::lround(anim::lerp(40.f, -20.f, e)));
     if (v.lastSend.kind == Kind::Heart) sprite(art::kHeart, 76, y); else sprite(art::kEnvelope, 66, y);
   }
   const char* status = nullptr;
@@ -352,38 +436,166 @@ void Renderer::home(const App& app) {
       default: break;
     }
   }
-  if (!status && !v.connected && t > 20000) {  // offline for a while: say how to pick another network
-    status = (t / 2500) % 2 ? "SIN CONEXI\xC3\x93N" : "TOCA LA SE\xC3\x91AL PARA CAMBIAR WI-FI";
-    k = '3';
+  if (!status && app.offlineHint()) {  // offline for a while: this line opens Wi-Fi setup
+    status = (t / 2500) % 2 ? "SIN CONEXI\xC3\x93N" : "TOCA AQU\xC3\x8D PARA EL WI-FI";
+    k = v.pressedRow == kPressOffline ? '4' : '3';
   }
-  if (status) text(status, 80, 82, k, 1, 1);
-  else if ((t / 700) % 4 != 3) text("MANT\xC3\x89N PARA HABLAR", 80, 82, '7', 1, 1);
-  if (v.bond.enabled) strip(app);
-  bool papa = app.config().role == Role::Papa;
-  hints("BUZ\xC3\x93N", v.bond.enabled ? "PREMIOS" : "",
-        papa ? "USO" : (v.aiEnabled ? upper(v.aiName).c_str() : ""));
-  badge(27 + textW("BUZ\xC3\x93N") / 2 + 6, app.unread());
+  if (status) text(status, 80, kPageTextY, k, 1, 1);
+  else if ((t / 700) % 4 != 3) text("MANT\xC3\x89N PARA HABLAR", 80, kPageTextY, '7', 1, 1);
 }
 
-// Volume slider right of the mic: a speaker with waves on top (loud), a crossed-out
-// one at the bottom (silent). Geometry from Layout.h, halved.
-void Renderer::soundControls(const App& app) {
+// A small speaker (its waves show the level) over one slim slider with a knob.
+void Renderer::volumePage(const App& app) {
   const ViewModel& v = app.view();
-  const int tx = kVolX / 2, y0 = kVolY0 / 2, y1 = kVolY1 / 2;
-  int ky = y1 - v.volume * (y1 - y0) / kVolumeSteps;
-  bool silent = v.volume == 0;
-  rect(tx - 2, y0, 4, y1 - y0 + 1, '1');
-  if (!silent) rect(tx - 2, ky, 4, y1 - ky + 1, '4');
-  circle(tx, ky, 5, 'b');
-  circle(tx, ky, 4, silent ? 'a' : '7');
-  // loud end, beside the top of the track
-  int sx = tx + 7, sy = y0 - 2;
-  rect(sx, sy + 1, 2, 3, '7'); rect(sx + 2, sy, 1, 5, '7'); rect(sx + 3, sy - 1, 1, 7, '7');
-  rect(sx + 5, sy + 1, 1, 3, 'a'); rect(sx + 7, sy, 1, 5, 'a');
-  // silent end, beside the bottom
-  sy = y1 - 2;
-  rect(sx, sy + 1, 2, 3, 'a'); rect(sx + 2, sy, 1, 5, 'a'); rect(sx + 3, sy - 1, 1, 7, 'a');
-  line(sx + 5, sy, sx + 8, sy + 3, silent ? '3' : 'a'); line(sx + 8, sy, sx + 5, sy + 3, silent ? '3' : 'a');
+  const bool held = v.pressedRow == kPressVolSlider;
+  text("VOLUMEN", 80, 16, '7', 1, 1);
+  const int sx = 74, sy = 40;  // speaker, then 0-3 waves to its right
+  rect(sx - 6, sy - 3, 4, 7, '7');
+  for (int i = 0; i < 5; ++i) rect(sx - 2 + i, sy - 3 - i, 1, 7 + 2 * i, '7');
+  if (v.volume == 0) {
+    line(sx + 6, sy - 4, sx + 13, sy + 3, '3');
+    line(sx + 13, sy - 4, sx + 6, sy + 3, '3');
+  } else {
+    int waves = v.volume <= 3 ? 1 : (v.volume <= 6 ? 2 : 3);
+    for (int w = 0; w < waves; ++w)
+      for (int a = -50; a <= 50; a += 10) {
+        float rad = a * anim::kPi / 180.f;
+        int r = 7 + w * 4;
+        rect(sx + 1 + static_cast<int>(std::lround(std::cos(rad) * r)), sy + static_cast<int>(std::lround(std::sin(rad) * r)), 1, 1, '5');
+      }
+  }
+  const int x0 = kVolTrackX0 / 2, x1 = kVolTrackX1 / 2, ty = kVolTrackY / 2;
+  const int kx = x0 + (x1 - x0) * v.volume / kVolumeSteps;
+  rect(x0, ty - 1, x1 - x0, 2, '1');                 // track
+  if (kx > x0) rect(x0, ty - 1, kx - x0, 2, v.volume > 7 ? '4' : '5');
+  for (int i = 0; i <= kVolumeSteps; ++i)            // notches
+    rect(x0 + (x1 - x0) * i / kVolumeSteps, ty + 3, 1, 1, i <= v.volume ? 'a' : '1');
+  circle(kx, ty, held ? 5 : 4, held ? '4' : '7');    // knob
+  if (v.volume == 0) text("SILENCIO", 80, kPageTextY, '3', 1, 1);
+  else text(std::to_string(v.volume) + " DE " + std::to_string(kVolumeSteps), 80, kPageTextY, 'a', 1, 1);
+}
+
+// Which network it's on (the name is drawn at full resolution in overlay) and a
+// big target: a tap anywhere on this page opens the network list.
+void Renderer::wifiPage(const App& app) {
+  const ViewModel& v = app.view();
+  text("WI-FI", 80, 16, '7', 1, 1);
+  const int cx = 80, cy = 44;
+  char k = v.connected ? '5' : (v.wifiCurrent.empty() ? 'a' : '4');
+  for (int r = 6; r <= 18; r += 6)
+    for (int w = 0; w < 2; ++w)
+      for (int a = 225; a <= 315; a += 5) {
+        float rad = a * anim::kPi / 180.f;
+        rect(cx + static_cast<int>(std::lround(std::cos(rad) * (r - w))), cy + static_cast<int>(std::lround(std::sin(rad) * (r - w))), 1, 1, k);
+      }
+  rect(cx - 1, cy - 2, 3, 3, k);
+  if (!v.connected) { line(cx + 12, cy - 12, cx + 18, cy - 6, '3'); line(cx + 18, cy - 12, cx + 12, cy - 6, '3'); }
+  bool pressed = v.pressedRow == kPressWifiPage;
+  rect(34, 63, 92, 11, pressed ? '4' : '3');
+  text("CAMBIAR DE RED", 80, 66, pressed ? 'b' : '7', 1, 1);
+}
+
+// Hold to turn off: a ring fills around the button while the finger stays on it.
+void Renderer::powerPage(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t t = v.nowMs;
+  bool holding = v.pressedRow == kPressPower;
+  circle(80, kHomeBtnY / 2, 23 + (holding ? 0 : static_cast<int>(std::lround(anim::breathe(t, 2400) * 2))), '2');
+  circle(80, kHomeBtnY / 2, 21, holding ? 'c' : 'b');
+  for (int w = 0; w < 3; ++w)  // the power symbol: a broken ring and a bar
+    for (int a = 0; a < 360; a += 4) {
+      if (a > 235 && a < 305) continue;
+      float rad = a * anim::kPi / 180.f;
+      rect(80 + static_cast<int>(std::lround(std::cos(rad) * (9 - w))), kHomeBtnY / 2 + 2 + static_cast<int>(std::lround(std::sin(rad) * (9 - w))), 1, 1, '7');
+    }
+  rect(79, kHomeBtnY / 2 - 11, 3, 12, '7');
+  if (holding) {
+    float p = anim::progress(v.holdStartMs, t, kPowerHoldMs);
+    for (int w = 0; w < 3; ++w)
+      for (int a = 0; a < static_cast<int>(360 * p); a += 3) {
+        float rad = (a - 90) * anim::kPi / 180.f;
+        rect(80 + static_cast<int>(std::lround(std::cos(rad) * (24 + w))), kHomeBtnY / 2 + static_cast<int>(std::lround(std::sin(rad) * (24 + w))), 1, 1, '4');
+      }
+    text("SIGUE PRESIONANDO...", 80, kPageTextY, '4', 1, 1);
+  } else if ((t / 700) % 4 != 3) {
+    text("MANT\xC3\x89N PARA APAGAR", 80, kPageTextY, '7', 1, 1);
+  }
+}
+
+// ---------------------------------------------------------------- power on / off
+
+// Opening: the stars come out, a heartbeat trace sweeps across, its spike becomes a
+// heart that pops and beats, and LATIDO drops in letter by letter (kBootAnimMs).
+void Renderer::bootScene(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t t = v.nowMs, e = t - v.screenSinceMs;
+  static const int pts[][2] = {{0, 60}, {58, 60}, {62, 57}, {66, 60}, {70, 62}, {74, 38}, {79, 74},
+                               {84, 60}, {92, 55}, {98, 60}, {160, 60}};
+  const int n = sizeof(pts) / sizeof(pts[0]);
+  float sweep = 160.f * anim::easeInOutSine(anim::progress(v.screenSinceMs + 150, t, 750));
+  bool heart = e >= 850;
+  int hx = -1, hy = 60;
+  for (int i = 0; i + 1 < n && pts[i][0] < sweep; ++i) {
+    int x0 = pts[i][0], y0 = pts[i][1], x1 = pts[i + 1][0], y1 = pts[i + 1][1];
+    if (x1 > sweep) {
+      float f = (sweep - x0) / static_cast<float>(x1 - x0);
+      x1 = x0 + static_cast<int>(std::lround((x1 - x0) * f));
+      y1 = y0 + static_cast<int>(std::lround((y1 - y0) * f));
+    }
+    line(x0, y0, x1, y1, heart ? '2' : '3');
+    hx = x1;
+    hy = y1;
+  }
+  if (!heart && hx >= 0 && sweep < 160.f) rect(hx - 1, hy - 1, 3, 3, '7');  // the pen
+  if (heart) {
+    float pop = anim::easeOutBack(anim::progress(v.screenSinceMs + 850, t, 400));
+    int s = std::max(1, static_cast<int>(std::lround(pop * 5)));
+    if (e > 1250 && anim::heartbeat(e - 1250) > 1.06f) ++s;
+    sprite(art::kHeart, 80 - 9 * s / 2, 52 - 8 * s / 2, s);
+  }
+  static const char* word = "LATIDO";
+  int x = 80 - textW(word, 2) / 2;
+  for (int i = 0; i < 6; ++i) {
+    uint32_t at = 1300 + i * 90;
+    if (e < at) break;
+    int drop = static_cast<int>(std::lround(anim::lerp(-8.f, 0.f, anim::easeOutBack(anim::progress(v.screenSinceMs + at, t, 240)))));
+    text(std::string(1, word[i]), x + i * 12, 88 + drop, '7', 2);
+  }
+}
+
+// Closing, first part: the heart says goodbye while hearts float up.
+void Renderer::powerOffScene(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t e = v.nowMs - v.screenSinceMs;
+  int s = 4 + (e < 900 && anim::heartbeat(e) > 1.06f ? 1 : 0);
+  sprite(art::kHeart, 80 - 9 * s / 2, 48 - 8 * s / 2, s);
+  text("\xC2\xA1HASTA PRONTO!", 80, 84, '7', 1, 1);
+}
+
+// Closing, second part, drawn over everything: like an old TV, the picture squeezes
+// into a bright line, the line into a dot, and the dot goes out.
+void Renderer::powerOffCollapse(const App& app) {
+  const ViewModel& v = app.view();
+  uint32_t t = v.nowMs, since = v.screenSinceMs, e = t - since;
+  const uint16_t black = 0;
+  if (e < 900) return;
+  if (e < 1400) {
+    float p = anim::easeInCubic(anim::progress(since + 900, t, 500));
+    int h = std::max(2, static_cast<int>(std::lround(120.f * (1.f - p))));
+    int top = 60 - h / 2;
+    lo_.fillRect(0, 0, 160, top, black);
+    lo_.fillRect(0, top + h, 160, 120 - top - h, black);
+    if (h <= 6) lo_.fillRect(0, top, 160, h, col('7'));
+    return;
+  }
+  lo_.fillRect(0, 0, 160, 120, black);
+  if (e < 1700) {
+    float p = anim::easeInCubic(anim::progress(since + 1400, t, 300));
+    int w = std::max(2, static_cast<int>(std::lround(160.f * (1.f - p))));
+    lo_.fillRect(80 - w / 2, 59, w, 2, col('7'));
+  } else if (e < 1900) {
+    lo_.fillRect(79, 59, 2, 2, col((e / 60) % 2 ? '7' : 'a'));
+  }
 }
 
 void Renderer::recording(const App& app) {
@@ -833,6 +1045,14 @@ void Renderer::overlay(const App& app) {
   }
 
   if (v.screen == Screen::Ask && askConversation(v)) askChat(app);
+
+  if (v.screen == Screen::Home) {
+    int off = pageOffset(v, kPageWifi);
+    if (off != kOffscreen) {
+      bool none = v.wifiCurrent.empty();
+      hiText(none ? std::string("Sin conexi\xC3\xB3n") : v.wifiCurrent.substr(0, 26), 160 + off * 2, 108, kBody, none ? '3' : '7', 1);
+    }
+  }
 
   if (v.screen == Screen::WifiList && !v.scanning) {
     for (int r = 0; r < kWifiRows; ++r) {

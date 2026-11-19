@@ -1,6 +1,7 @@
 #include "App.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "FlatJson.h"
 #include "Layout.h"
@@ -18,8 +19,6 @@ SendState fromAck(AckState a) {
     default: return SendState::Seen;
   }
 }
-// pressedRow markers for home-screen controls held by the finger
-const int kRowVolume = -5, kRowWifi = -6;
 const char* kDemoId = "demo";
 const char* kNoMessages = "A\xC3\xBAn no hay mensajes";        // Aún no hay mensajes
 const char* kHoldToRecord = "Mant\xC3\xA9n presionado para grabar";  // Mantén presionado...
@@ -93,25 +92,45 @@ int App::wifiPages() const {
   return n == 0 ? 1 : (n + kWifiRows - 1) / kWifiRows;
 }
 
+bool App::inHomeButton(int x, int y) {
+  int dx = x - kBtnX, dy = y - kHomeBtnY;
+  return dx * dx + dy * dy <= kHomeBtnHitR * kHomeBtnHitR;
+}
+
 bool App::inButton(int x, int y) {
   int dx = x - kBtnX, dy = y - kBtnY;
   return dx * dx + dy * dy <= kBtnHitR * kBtnHitR;
 }
 
-bool App::inVolume(int x, int y) {
-  return x >= kVolHitX0 && x < kVolHitX1 && y >= kVolHitY0 && y < kVolHitY1;
+bool App::inVolumeSlider(int x, int y) {
+  return x >= kVolTrackX0 - kVolHitPadX && x < kVolTrackX1 + kVolHitPadX &&
+         y >= kVolTrackY - kVolHitPadY && y < kVolTrackY + kVolHitPadY;
 }
 
-// Sets the volume from a finger at height y on the slider (bottom = silent).
-void App::dragVolume(int y) {
-  int span = kVolY1 - kVolY0;
-  int d = kVolY1 - y;
-  if (d < 0) d = 0;
-  if (d > span) d = span;
-  int level = (d * kVolumeSteps + span / 2) / span;
+int App::volumeAt(int x) {
+  if (x <= kVolTrackX0) return 0;
+  if (x >= kVolTrackX1) return kVolumeSteps;
+  int span = kVolTrackX1 - kVolTrackX0;
+  return ((x - kVolTrackX0) * kVolumeSteps + span / 2) / span;  // nearest notch
+}
+
+// tick: a light vibration when the level moves (each notch while dragging).
+void App::setVolumeLevel(int level, bool tick) {
+  if (level < 0) level = 0;
+  if (level > kVolumeSteps) level = kVolumeSteps;
   if (level == vm_.volume) return;
   vm_.volume = level;
   emit(EffectType::SetVolume, static_cast<uint8_t>(level));
+  if (tick) emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+}
+
+// dir +1: next page (comes in from the right), -1: previous. Wraps around.
+void App::turnPage(int dir, uint32_t now) {
+  vm_.homePageFrom = vm_.homePage;
+  vm_.homePage = (vm_.homePage + dir + kHomePages) % kHomePages;
+  vm_.homePageDir = dir;
+  vm_.homePageMs = now;
+  vm_.pressedRow = -1;
   emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
 }
 
@@ -247,6 +266,7 @@ void App::stopRecording(uint32_t now) {
     if (!vm_.quiet) emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::Sent));
   } else {
     vm_.askId = id;
+    vm_.askTimedOut = false;
     vm_.askPhase = AskPhase::Thinking;
     vm_.askPhaseMs = now;
     vm_.question.clear();
@@ -276,7 +296,9 @@ void App::onUploadDone(const std::string& id, bool ok, uint32_t now) {
 void App::onButton(Btn b, uint32_t now) {
   now = mono(now);
   if (vm_.asleep) { wake(now); return; }  // first press only turns the screen on
+  if (vm_.screen == Screen::PowerOff) return;
   lastActivityMs_ = now;
+  if (vm_.screen == Screen::Boot) { go(afterBoot_, now); return; }  // any button skips the intro
   switch (vm_.screen) {
     case Screen::Home:
       if (b == Btn::A) {
@@ -387,17 +409,32 @@ void App::onButton(Btn b, uint32_t now) {
       sendCall(CallAction::End, vm_.callId);
       endCallLocal("Llamada terminada", now);
       break;
+    case Screen::Boot:
+    case Screen::PowerOff:
+      break;  // handled above
   }
   emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
 }
 
 void App::onTouch(Touch phase, int x, int y, uint32_t now) {
   now = mono(now);
-  if (phase == Touch::Move) {  // only the volume slider follows a dragging finger
-    if (!vm_.asleep && vm_.screen == Screen::Home && vm_.pressedRow == kRowVolume) {
-      lastActivityMs_ = now;
-      dragVolume(y);
+  if (vm_.screen == Screen::PowerOff) return;
+  if (phase == Touch::Move) {
+    // A finger that went down on the home screen turns the page once it has moved
+    // kSwipeMinPx sideways (more sideways than up/down). If that press started a
+    // voice note, the note is dropped silently: it is too short to send anyway.
+    if (vm_.asleep || !tracking_ || swiped_) return;
+    if (vm_.screen == Screen::Home && vm_.pressedRow == kPressVolSlider) {  // dragging the knob, not the page
+      setVolumeLevel(volumeAt(x), true);
+      return;
     }
+    int dx = x - touchX0_, dy = y - touchY0_;
+    if (std::abs(dx) < kSwipeMinPx || std::abs(dx) <= std::abs(dy)) return;
+    if (vm_.screen == Screen::Recording && now - vm_.recStartMs < kMinRecMs) cancelRecording(now);
+    if (vm_.screen != Screen::Home) { tracking_ = false; return; }
+    swiped_ = true;
+    lastActivityMs_ = now;
+    turnPage(dx < 0 ? 1 : -1, now);  // finger moves left: the next page comes in from the right
     return;
   }
   if (vm_.asleep) {  // first touch only turns the screen on; its release is ignored too
@@ -409,29 +446,14 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
     if (phase == Touch::Up) return;
   }
   lastActivityMs_ = now;
+  if (vm_.screen == Screen::Boot) {  // a tap skips the intro; its release does nothing
+    if (phase == Touch::Down) { go(afterBoot_, now); swallowTouchUp_ = true; }
+    return;
+  }
+  if (vm_.screen != Screen::Home && vm_.screen != Screen::Recording) tracking_ = false;
   switch (vm_.screen) {
     case Screen::Home:
-      // A new press decides by position; a release belongs to whatever the press grabbed.
-      if (phase == Touch::Down ? inVolume(x, y) : vm_.pressedRow == kRowVolume) {
-        if (phase == Touch::Up) { vm_.pressedRow = -1; break; }
-        vm_.pressedRow = kRowVolume;
-        dragVolume(y);
-      } else if (x >= kWifiTapX0 && y < kWifiTapY1) {  // signal + battery: change Wi-Fi
-        if (phase == Touch::Down) { vm_.pressedRow = kRowWifi; break; }
-        if (vm_.pressedRow != kRowWifi) break;
-        vm_.pressedRow = -1;
-        emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
-        enterWifiSetup(now);
-      } else if (phase == Touch::Down && inButton(x, y)) {
-        startRecording(RecPurpose::Note, now);
-      } else if (vm_.bond.enabled && inStrip(x, y)) {
-        if (phase == Touch::Down) { vm_.pressedRow = -2; break; }
-        if (vm_.pressedRow != -2) break;
-        vm_.pressedRow = -1;
-        if (!reveal_.empty()) showNextGift(now);
-        else { vm_.walletPage = 0; go(Screen::Wallet, now); }
-        emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
-      }
+      homeTouch(phase, x, y, now);
       break;
     case Screen::Gift:
       if (phase == Touch::Up) {
@@ -449,14 +471,14 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
       break;
     }
     case Screen::CouponView:
-      if (phase == Touch::Down && inUseButton(x, y)) { vm_.pressedRow = -3; break; }
-      if (phase == Touch::Up && vm_.pressedRow == -3) {
+      if (phase == Touch::Down && inUseButton(x, y)) { vm_.pressedRow = kPressUse; break; }
+      if (phase == Touch::Up && vm_.pressedRow == kPressUse) {
         vm_.pressedRow = -1;
         if (inUseButton(x, y)) redeem(vm_.couponId, now);
       }
       break;
     case Screen::Recording:
-      if (phase == Touch::Up) stopRecording(now);
+      if (phase == Touch::Up) { tracking_ = false; stopRecording(now); }
       break;
     case Screen::Incoming:
       if (phase == Touch::Up) openItem(0, now);
@@ -536,6 +558,69 @@ void App::onTouch(Touch phase, int x, int y, uint32_t now) {
       } else if (phase == Touch::Up) {
         releaseFloor(now);
       }
+      break;
+    default:
+      break;
+  }
+}
+
+// The home screen. A press picks its target by position (Down); the release acts on
+// whatever the press grabbed, unless the finger swiped to another page meanwhile.
+// Only the record button acts on Down: push-to-talk must start at once.
+void App::homeTouch(Touch phase, int x, int y, uint32_t now) {
+  if (phase == Touch::Down) {
+    tracking_ = true;
+    swiped_ = false;
+    touchX0_ = x;
+    touchY0_ = y;
+    int press = -1;
+    if (x >= kWifiTapX0 && y < kWifiTapY1) press = kPressStatusWifi;  // signal + battery, every page
+    else if (vm_.bond.enabled && inStrip(x, y)) press = kPressStrip;
+    else if (y >= kPeekY0 && y < kPeekY1 && x < kPeekW) press = kPressPeekPrev;
+    else if (y >= kPeekY0 && y < kPeekY1 && x >= kW - kPeekW) press = kPressPeekNext;
+    else if (vm_.homePage == kPageRecord) {
+      if (inHomeButton(x, y)) { startRecording(RecPurpose::Note, now); return; }
+      if (offlineHint() && y >= kOfflineTapY0 && y < kStripY0) press = kPressOffline;
+    } else if (vm_.homePage == kPageVolume) {
+      if (inVolumeSlider(x, y)) {  // the knob jumps to the finger at once
+        press = kPressVolSlider;
+        emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+        setVolumeLevel(volumeAt(x), false);
+      }
+    } else if (vm_.homePage == kPageWifi) {
+      if (y >= kPageTapY0 && y < kStripY0) press = kPressWifiPage;
+    } else if (vm_.homePage == kPagePower) {
+      if (inHomeButton(x, y)) { press = kPressPower; vm_.holdStartMs = now; }
+    }
+    vm_.pressedRow = press;
+    return;
+  }
+  // Up
+  int press = vm_.pressedRow;
+  vm_.pressedRow = -1;
+  bool swiped = swiped_;
+  tracking_ = swiped_ = false;
+  if (swiped || press == -1) return;
+  switch (press) {
+    case kPressStatusWifi:
+    case kPressOffline:
+    case kPressWifiPage:
+      emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+      enterWifiSetup(now);
+      break;
+    case kPressStrip:
+      if (!reveal_.empty()) showNextGift(now);
+      else { vm_.walletPage = 0; go(Screen::Wallet, now); }
+      emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+      break;
+    case kPressPeekPrev: turnPage(-1, now); break;
+    case kPressPeekNext: turnPage(1, now); break;
+    case kPressVolSlider:  // let go: a beep at the new level (except at bedtime) so he hears how loud it is
+      setVolumeLevel(volumeAt(x), true);
+      if (vm_.volume > 0 && !vm_.quiet) emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::RecStart));
+      break;
+    case kPressPower:  // let go before the ring filled up
+      toast("Mant\xC3\xA9n presionado para apagar", now);  // Mantén
       break;
     default:
       break;
@@ -905,7 +990,8 @@ void App::handleCall(const Frame& f, uint32_t now) {
   switch (f.action) {
     case CallAction::Ring: {
       bool busy = s == Screen::Calling || s == Screen::Ringing || s == Screen::InCall || s == Screen::Recording ||
-                  s == Screen::Updating || (s == Screen::Ask && vm_.askPhase != AskPhase::Idle);
+                  s == Screen::Updating || s == Screen::Boot || s == Screen::PowerOff ||
+                  (s == Screen::Ask && vm_.askPhase != AskPhase::Idle);
       if (busy) { sendCall(CallAction::Decline, f.id, "busy"); return; }
       if (!cfg_.calls) { sendCall(CallAction::Decline, f.id, "off"); return; }  // calls are off on the devices
       if (vm_.quiet) { sendCall(CallAction::Decline, f.id, "sleep"); return; }
@@ -973,10 +1059,16 @@ void App::handleCall(const Frame& f, uint32_t now) {
 
 // ================================================================ AI
 
-void App::onAskResult(const std::string& id, bool ok, const std::string& question,
+bool App::onAskResult(const std::string& id, bool ok, const std::string& question,
                       const std::string& answer, uint32_t now) {
   now = mono(now);
-  if (vm_.screen != Screen::Ask || vm_.askPhase != AskPhase::Thinking || id != vm_.askId) return;
+  if (vm_.screen != Screen::Ask || id != vm_.askId) return false;
+  bool late = vm_.askPhase == AskPhase::Error && vm_.askTimedOut;
+  if (vm_.askPhase != AskPhase::Thinking && !late) return false;
+  if (late) {  // the "no responde" turn makes way for the real answer
+    vm_.askTimedOut = false;
+    if (!vm_.askLog.empty()) vm_.askLog.pop_back();
+  }
   vm_.question = question;
   vm_.answer = answer;
   vm_.askPhaseMs = now;
@@ -995,6 +1087,7 @@ void App::onAskResult(const std::string& id, bool ok, const std::string& questio
   vm_.askLog.push_back(turn);
   if (vm_.askLog.size() > kAskTurnsKept) vm_.askLog.erase(vm_.askLog.begin());
   vm_.askScrollManual = false;
+  return true;
 }
 
 void App::setAskLayout(int lines, int visible, int lastStart) {
@@ -1022,12 +1115,14 @@ void App::updateAskScroll() {
 
 void App::enterWifiSetup(uint32_t now) {
   now = mono(now);
+  if (vm_.screen == Screen::PowerOff) return;
   if (vm_.screen == Screen::Recording) cancelRecording(now);
   vm_.networks.clear();
   vm_.scanning = true;
   vm_.wifiPage = 0;
   emit(EffectType::ScanWifi);
-  go(Screen::WifiList, now);
+  if (vm_.screen == Screen::Boot) afterBoot_ = Screen::WifiList;  // scan meanwhile, show it after the intro
+  else go(Screen::WifiList, now);
 }
 
 void App::onWifiScan(const std::vector<WifiNet>& nets, uint32_t now) {
@@ -1056,6 +1151,7 @@ void App::onWifiJoin(bool ok, uint32_t now) {
 void App::setUpdate(bool active, float progress, uint32_t now) {
   now = mono(now);
   vm_.updateProgress = progress;
+  if (vm_.screen == Screen::PowerOff) return;
   if (active && vm_.screen != Screen::Updating) go(Screen::Updating, now);
   if (!active && vm_.screen == Screen::Updating) go(Screen::Home, now);
 }
@@ -1087,7 +1183,16 @@ void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
   if (vm_.screen == Screen::Ask && vm_.askPhase == AskPhase::Thinking && now - vm_.askPhaseMs >= kAskTimeoutMs) {
     vm_.askPhase = AskPhase::Error;
     vm_.askPhaseMs = now;
+    vm_.askTimedOut = true;
+    vm_.question.clear();
     vm_.answer = vm_.aiName + " no responde. Intenta otra vez.";
+    ViewModel::AskTurn turn;  // shown in the chat box, which was empty otherwise
+    turn.a = vm_.answer;
+    turn.failed = true;
+    vm_.askLog.push_back(turn);
+    if (vm_.askLog.size() > kAskTurnsKept) vm_.askLog.erase(vm_.askLog.begin());
+    vm_.askScrollManual = false;
+    emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::Error));
   }
 
   if (vm_.screen == Screen::Incoming && now - vm_.screenSinceMs >= cfg_.incomingTimeoutMs) go(Screen::Home, now);
@@ -1120,6 +1225,15 @@ void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
   }
   if (vm_.screen == Screen::WifiJoin && vm_.join == JoinState::Ok && now - vm_.screenSinceMs >= 1800)
     go(Screen::Home, now);
+
+  // Opening and closing animations; holding the power button long enough turns it off.
+  if (vm_.screen == Screen::Boot && now - vm_.screenSinceMs >= kBootAnimMs) go(afterBoot_, now);
+  if (vm_.screen == Screen::Home && vm_.pressedRow == kPressPower && now - vm_.holdStartMs >= kPowerHoldMs)
+    powerOff(now);
+  if (vm_.screen == Screen::PowerOff && !powerOffSent_ && now - vm_.screenSinceMs >= kPowerOffAnimMs) {
+    powerOffSent_ = true;
+    emit(EffectType::PowerOff);
+  }
   if (!vm_.toast.empty() && now - vm_.toastMs >= 2500) vm_.toast.clear();
 
   // Display sleep. Wakes when something takes over the screen (a message, a ring,
@@ -1130,6 +1244,8 @@ void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
   } else if (cfg_.sleepAfterMs && sleepable() && now - lastActivityMs_ >= cfg_.sleepAfterMs &&
              now - vm_.screenSinceMs >= cfg_.sleepAfterMs) {
     if (vm_.screen != Screen::WifiList && vm_.screen != Screen::WifiPass) go(Screen::Home, now);
+    vm_.homePage = vm_.homePageFrom = kPageRecord;  // wakes on the record button
+    vm_.homePageMs = 0;
     vm_.asleep = true;
     vm_.toast.clear();
     screenAtSleep_ = vm_.screen;
@@ -1142,6 +1258,30 @@ void App::tick(uint32_t now, int myMinute, int peerMinute, int64_t epoch) {
     brightness_ = target;
     emit(EffectType::Brightness, target);
   }
+}
+
+void App::boot(uint32_t now) {
+  now = mono(now);
+  afterBoot_ = Screen::Home;
+  lastActivityMs_ = now;
+  go(Screen::Boot, now);
+  // Silent on purpose: the clock isn't known yet, and at bedtime the device must not chime.
+  emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Heartbeat));
+}
+
+void App::powerOff(uint32_t now) {
+  now = mono(now);
+  if (vm_.screen == Screen::PowerOff) return;
+  if (vm_.screen == Screen::Recording) cancelRecording(now);
+  tracking_ = swiped_ = false;
+  emit(EffectType::StopPlay);
+  emit(EffectType::Persist);
+  emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Strong));
+  if (!vm_.quiet) emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::PowerOff));
+  vm_.asleep = false;
+  vm_.toast.clear();
+  powerOffSent_ = false;
+  go(Screen::PowerOff, now);
 }
 
 void App::setBattery(int level, bool charging) {

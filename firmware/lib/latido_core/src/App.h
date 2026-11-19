@@ -20,7 +20,7 @@
 
 namespace latido {
 
-enum class Screen : uint8_t { Home, Recording, Incoming, Inbox, Player, Ask, WifiList, WifiPass, WifiJoin, Updating, Gift, Wallet, CouponView, Calling, Ringing, InCall, Usage };
+enum class Screen : uint8_t { Home, Recording, Incoming, Inbox, Player, Ask, WifiList, WifiPass, WifiJoin, Updating, Gift, Wallet, CouponView, Calling, Ringing, InCall, Usage, Boot, PowerOff };
 enum class Btn : uint8_t { A, B, C };
 enum class Touch : uint8_t { Down, Up, Move };  // Move: finger dragged while down
 enum class RecPurpose : uint8_t { Note, Ask, Call };
@@ -48,9 +48,10 @@ enum class EffectType : uint8_t {
   SaveWifi,    // a: ssid, b: password
   SetVolume,   // arg: 0..kVolumeSteps, 0 = silent (main.cpp applies and remembers it)
   FetchUsage,  // Papá's device: ask the relay for the Workers AI usage (answer: onUsage)
+  PowerOff,    // the closing animation has played: save everything and switch the power off
 };
 enum class VibPattern : uint8_t { Heartbeat, Tap, Strong };
-enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback };
+enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback, PowerOff };
 
 struct Effect {
   EffectType type = EffectType::SendFrame;
@@ -172,6 +173,7 @@ struct ViewModel {
   AskPhase askPhase = AskPhase::Idle;
   uint32_t askPhaseMs = 0;
   std::string askId;
+  bool askTimedOut = false;  // the device gave up on askId; its answer is still welcome if it comes
   std::string question;
   std::string answer;
   // The conversation since the Ask screen opened; follow-up questions share askSession.
@@ -214,8 +216,17 @@ struct ViewModel {
   // The network stays up, so messages still arrive and can wake the screen.
   bool asleep = false;
 
-  // Speaker volume, 0..kVolumeSteps (0 = silent; vibration stays). Slider on the home screen.
+  // Speaker volume, 0..kVolumeSteps (0 = silent; vibration stays). Set on the volume page.
   int volume = layout::kVolumeDefault;
+  // Home pages (layout::kPage*), a carousel that wraps around. The renderer slides from
+  // homePageFrom to homePage for kPageSlideMs after homePageMs; homePageDir says which
+  // way (+1: the new page comes in from the right), since page numbers can't tell
+  // across the wrap.
+  int homePage = layout::kPageRecord;
+  int homePageFrom = layout::kPageRecord;
+  int homePageDir = 1;
+  uint32_t homePageMs = 0;
+  uint32_t holdStartMs = 0;  // when the finger landed on the power button (pressedRow == kPressPower)
   std::string wifiCurrent;  // network the device is on now ("" = none)
   UsageInfo usage;
   bool demo = false;        // showing a sample prize (serial "demo"); nothing is kept
@@ -242,7 +253,9 @@ class App {
   // Restores the saved volume at boot (no effect emitted).
   void setVolume(int v) { vm_.volume = v < 0 ? 0 : (v > layout::kVolumeSteps ? layout::kVolumeSteps : v); }
   void onPlayDone(bool ok, uint32_t now);
-  void onAskResult(const std::string& id, bool ok, const std::string& question,
+  // Returns whether the answer was taken: only then may main.cpp play its audio. An answer
+  // to a question he is no longer waiting for (asked again, left the screen) is dropped.
+  bool onAskResult(const std::string& id, bool ok, const std::string& question,
                    const std::string& answer, uint32_t now);
   void onWifiScan(const std::vector<WifiNet>& nets, uint32_t now);
   void onWifiJoin(bool ok, uint32_t now);
@@ -283,9 +296,19 @@ class App {
   int walletRowAt(int x, int y) const; // index into wallet() or -1
   int wifiRowAt(int x, int y) const;   // absolute network index or -1
   static bool inButton(int x, int y);
-  static bool inVolume(int x, int y);
-  void dragVolume(int y);
+  static bool inHomeButton(int x, int y);  // record / power button on the home pages
+  // Volume page slider: whether (x, y) grabs it, and the level at x (clamped, 0..kVolumeSteps).
+  static bool inVolumeSlider(int x, int y);
+  static int volumeAt(int x);
   bool isQuietAt(int minute) const;
+  // Offline for a while: the record page says so and the line is tappable (Wi-Fi setup).
+  bool offlineHint() const { return !vm_.connected && vm_.nowMs > layout::kOfflineHintMs; }
+
+  // ---- power
+  // Plays the opening animation, then shows home (or Wi-Fi setup, if asked for meanwhile).
+  void boot(uint32_t now);
+  // Plays the closing animation; when it ends, emits EffectType::PowerOff once.
+  void powerOff(uint32_t now);
 
  private:
   // Timestamps reach the App from several places (the main loop, socket and
@@ -293,6 +316,9 @@ class App {
   // clamps through here so elapsed-time checks never see time run backwards.
   uint32_t mono(uint32_t now);
   void updateAskScroll();
+  void homeTouch(Touch phase, int x, int y, uint32_t now);
+  void turnPage(int dir, uint32_t now);
+  void setVolumeLevel(int level, bool tick);
   static const size_t kAskTurnsKept = 6;
   uint32_t clockMs_ = 0;
   bool clockSet_ = false;
@@ -349,6 +375,12 @@ class App {
   uint32_t activityAtSleep_ = 0;  // lastActivityMs_ when the display went to sleep
   Screen screenAtSleep_ = Screen::Home;
   bool swallowTouchUp_ = false;   // the touch that woke the display is not an action
+  // Swipe tracking: a touch that started on the home screen (and the recording it may
+  // have started) can turn the page instead, once it travels kSwipeMinPx sideways.
+  bool tracking_ = false, swiped_ = false;
+  int touchX0_ = 0, touchY0_ = 0;
+  Screen afterBoot_ = Screen::Home;
+  bool powerOffSent_ = false;
   uint32_t idCounter_ = 0;
   uint32_t lastRingMs_ = 0;
 };

@@ -536,28 +536,281 @@ void test_status_bar_tap_opens_wifi_setup() {
   TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
 }
 
-void test_volume_slider_drags_down_to_silent() {
-  App app = makeApp(15);
+// Swipes a finger from x0 to x1 at height y, starting at time t.
+static void swipe(App& app, int x0, int x1, int y, uint32_t t) {
+  app.onTouch(Touch::Down, x0, y, t);
+  for (int i = 1; i <= 4; ++i) app.onTouch(Touch::Move, x0 + (x1 - x0) * i / 4, y + i, t + 20 * i);
+  app.onTouch(Touch::Up, x1, y + 4, t + 100);
+}
+
+static App appOnPage(uint32_t seed, int page) {
+  App app = makeApp(seed);
+  for (int p = 0; p < page; ++p) swipe(app, 280, 60, 60, 100 + p * 200);
   drain(app);
+  return app;
+}
+
+void test_volume_page_slider() {
+  App app = appOnPage(15, kPageVolume);
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
   TEST_ASSERT_EQUAL(kVolumeDefault, app.view().volume);
-  app.onTouch(Touch::Down, kVolX, kVolY0, 100);          // top of the track = loudest
+  const int span = kVolTrackX1 - kVolTrackX0;
+  auto xAt = [&](int level) { return kVolTrackX0 + span * level / kVolumeSteps; };
+  // Tap: the knob jumps to the finger at once, the beep comes on release.
+  app.onTouch(Touch::Down, xAt(3), kVolTrackY + 10, 1000);
   auto fx = drain(app);
+  TEST_ASSERT_EQUAL(kPressVolSlider, app.view().pressedRow);
+  TEST_ASSERT_EQUAL(3, app.view().volume);
+  TEST_ASSERT_TRUE(has(fx, EffectType::SetVolume, 3));
+  TEST_ASSERT_TRUE(has(fx, EffectType::Vibrate, static_cast<int>(VibPattern::Tap)));
+  TEST_ASSERT_FALSE(has(fx, EffectType::Chime));
+  app.onTouch(Touch::Up, xAt(3), kVolTrackY + 10, 1050);
+  fx = drain(app);
+  TEST_ASSERT_FALSE(has(fx, EffectType::SetVolume));      // same level
+  TEST_ASSERT_TRUE(has(fx, EffectType::Chime, static_cast<int>(ChimeKind::RecStart)));  // hear the level
+  // Drag: one tick per notch, a sideways drag never turns the page.
+  app.onTouch(Touch::Down, xAt(3), kVolTrackY, 2000);
+  drain(app);
+  int ticks = 0;
+  for (int i = 1; i <= 8; ++i) {
+    app.onTouch(Touch::Move, xAt(3) + span * i / 16, kVolTrackY + i, 2000 + 20 * i);
+    for (const Effect& e : drain(app)) ticks += e.type == EffectType::Vibrate;
+  }
+  TEST_ASSERT_EQUAL(8, app.view().volume);
+  TEST_ASSERT_EQUAL(5, ticks);
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  app.onTouch(Touch::Move, kW + 40, kVolTrackY, 2300);     // past the end: clamped
   TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);
-  TEST_ASSERT_TRUE(has(fx, EffectType::SetVolume, kVolumeSteps));
-  TEST_ASSERT_FALSE(has(fx, EffectType::StartRec, static_cast<int>(RecPurpose::Note)));
-  app.onTouch(Touch::Move, 150, kVolY1 + 40, 120);       // the drag keeps control past the box
-  TEST_ASSERT_EQUAL(0, app.view().volume);                // all the way down: silent
-  TEST_ASSERT_TRUE(has(drain(app), EffectType::SetVolume, 0));
-  app.onTouch(Touch::Move, 150, kVolY1 + 50, 130);       // same level: nothing emitted
-  TEST_ASSERT_TRUE(drain(app).empty());
-  app.onTouch(Touch::Up, 150, kVolY1, 140);
-  app.onTouch(Touch::Move, kVolX, kVolY0, 150);          // released: moves are ignored
+  app.onTouch(Touch::Move, -20, kVolTrackY - 60, 2400);    // left of the track, wandering off it: silent
   TEST_ASSERT_EQUAL(0, app.view().volume);
-  app.onTouch(Touch::Down, kVolX, (kVolY0 + kVolY1) / 2, 300);
+  drain(app);
+  app.onTouch(Touch::Up, -20, kVolTrackY - 60, 2450);
+  fx = drain(app);
+  TEST_ASSERT_FALSE(has(fx, EffectType::Chime));          // no beep when silent
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  TEST_ASSERT_EQUAL(-1, app.view().pressedRow);
+  // Bedtime: no beep either.
+  app.tick(2900, 21 * 60, -1);
+  drain(app);
+  app.onTouch(Touch::Down, xAt(5), kVolTrackY, 3000);
+  app.onTouch(Touch::Up, xAt(5), kVolTrackY, 3050);
   TEST_ASSERT_EQUAL(5, app.view().volume);
-  app.onTouch(Touch::Up, kVolX, (kVolY0 + kVolY1) / 2, 310);
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::Chime));
+  // Off the slider (the speaker above it) a sideways drag still turns the page.
+  swipe(app, 200, 100, 60, 4000);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  TEST_ASSERT_EQUAL(0, App::volumeAt(kVolTrackX0 - 5));
+  TEST_ASSERT_EQUAL(kVolumeSteps, App::volumeAt(kVolTrackX1 + 5));
+  TEST_ASSERT_FALSE(App::inVolumeSlider(kVolTrackX0, kVolTrackY - kVolHitPadY - 1));
   app.setVolume(42);
-  TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);    // clamped on restore
+  TEST_ASSERT_EQUAL(kVolumeSteps, app.view().volume);     // clamped on restore
+}
+
+void test_swipe_turns_home_pages() {
+  App app = makeApp(30);
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+  swipe(app, 60, 280, 60, 100);                           // right of the first page: wraps to the last
+  TEST_ASSERT_EQUAL(kPagePower, app.view().homePage);
+  TEST_ASSERT_EQUAL(-1, app.view().homePageDir);          // comes in from the left
+  swipe(app, 280, 60, 60, 200);                           // and back
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+  TEST_ASSERT_EQUAL(1, app.view().homePageDir);
+  drain(app);
+  swipe(app, 280, 60, 60, 300);                           // finger to the left: next page
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePageFrom);
+  TEST_ASSERT_EQUAL(320, static_cast<int>(app.view().homePageMs));  // turned during the drag, at 55 px
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Vibrate, static_cast<int>(VibPattern::Tap)));
+  swipe(app, 280, 20, 60, 500);                           // one swipe, one page, however long
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);    // the Wi-Fi page tap was swallowed
+  swipe(app, 280, 60, 60, 700);
+  TEST_ASSERT_EQUAL(kPagePower, app.view().homePage);
+  swipe(app, 280, 60, 60, 900);                           // last page: wraps to the first
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+  TEST_ASSERT_EQUAL(kPagePower, app.view().homePageFrom);
+  TEST_ASSERT_EQUAL(1, app.view().homePageDir);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);    // the swipe over the record button did nothing
+  swipe(app, 60, 280, 60, 1100);
+  swipe(app, 60, 280, 60, 1200);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  // Mostly vertical, or too short: not a swipe.
+  app.onTouch(Touch::Down, 100, 40, 1300);
+  app.onTouch(Touch::Move, 160, 140, 1320);
+  app.onTouch(Touch::Move, 120, 40, 1340);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  app.onTouch(Touch::Up, 120, 40, 1360);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::WifiList); // so it was a tap
+}
+
+void test_neighbour_icons_turn_the_carousel() {
+  App app = makeApp(34);
+  drain(app);
+  app.onTouch(Touch::Down, kW - 10, kBtnY, 100);           // right edge: next page, on release
+  TEST_ASSERT_EQUAL(kPressPeekNext, app.view().pressedRow);
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);    // not recording
+  app.onTouch(Touch::Up, kW - 10, kBtnY, 150);
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  TEST_ASSERT_EQUAL(1, app.view().homePageDir);
+  TEST_ASSERT_EQUAL(150, static_cast<int>(app.view().homePageMs));
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Vibrate, static_cast<int>(VibPattern::Tap)));
+  int vol = app.view().volume;
+  app.onTouch(Touch::Down, 10, kBtnY, 1000);               // left edge on the volume page: previous,
+  app.onTouch(Touch::Up, 10, kBtnY, 1050);                 // not the "-" button
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+  TEST_ASSERT_EQUAL(-1, app.view().homePageDir);
+  TEST_ASSERT_EQUAL(vol, app.view().volume);
+  app.onTouch(Touch::Down, 10, kBtnY, 1100);               // and around to the last
+  app.onTouch(Touch::Up, 10, kBtnY, 1150);
+  TEST_ASSERT_EQUAL(kPagePower, app.view().homePage);
+  app.onTouch(Touch::Down, 10, kBtnY, 1200);               // on the Wi-Fi page too (its tap-anywhere)
+  app.onTouch(Touch::Up, 10, kBtnY, 1250);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  app.onTouch(Touch::Down, 10, kBtnY, 1300);
+  app.onTouch(Touch::Up, 10, kBtnY, 1350);
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  // A swipe that starts on an icon turns one page, not two.
+  drain(app);
+  swipe(app, kW - 10, 120, kBtnY, 2000);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);
+  // Above the icons' band the edge belongs to the page again (here: Wi-Fi's tap-anywhere).
+  app.onTouch(Touch::Down, 10, kPeekY0 - 5, 3000);
+  TEST_ASSERT_EQUAL(kPressWifiPage, app.view().pressedRow);
+  app.onTouch(Touch::Up, 10, kPeekY0 - 5, 3050);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::WifiList);
+}
+
+void test_swipe_starting_on_record_button_drops_the_note() {
+  App app = makeApp(31);
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 100);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Recording);
+  drain(app);
+  app.onTouch(Touch::Move, kBtnX - 70, kBtnY + 5, 300);
+  auto fx = drain(app);
+  const Effect* stop = findFx(fx, EffectType::StopRec);
+  TEST_ASSERT_NOT_NULL(stop);
+  TEST_ASSERT_TRUE(stop->a.empty());                      // discarded, not sent
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  TEST_ASSERT_EQUAL(kPageVolume, app.view().homePage);
+  TEST_ASSERT_TRUE(app.view().toast.empty());             // no "hold to record" nag
+  app.onTouch(Touch::Up, kBtnX - 80, kBtnY, 350);
+  TEST_ASSERT_TRUE(drain(app).empty());
+  // Once speaking for real, sliding the finger doesn't throw the message away.
+  swipe(app, 60, 280, 60, 500);
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 1000);
+  app.onTouch(Touch::Move, kBtnX - 80, kBtnY, 2000);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Recording);
+  app.onTouch(Touch::Up, kBtnX - 80, kBtnY, 3000);
+  fx = drain(app);
+  stop = findFx(fx, EffectType::StopRec);
+  TEST_ASSERT_TRUE(stop && !stop->a.empty());
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
+}
+
+void test_wifi_page_and_offline_line_open_setup() {
+  App app = appOnPage(32, kPageWifi);
+  app.onTouch(Touch::Down, 160, 120, 2000);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  app.onTouch(Touch::Up, 160, 120, 2050);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::WifiList);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::ScanWifi));
+  app.onButton(Btn::B, 2100);
+  TEST_ASSERT_EQUAL(kPageWifi, app.view().homePage);      // back where he was
+
+  App off = makeApp(33, false);
+  off.tick(5000, 600, 600);
+  TEST_ASSERT_FALSE(off.offlineHint());                   // not right after boot
+  off.onTouch(Touch::Down, 160, kOfflineTapY0 + 8, 5100);
+  off.onTouch(Touch::Up, 160, kOfflineTapY0 + 8, 5150);
+  TEST_ASSERT_TRUE(off.view().screen == Screen::Home);
+  off.tick(kOfflineHintMs + 1000, 600, 600);
+  TEST_ASSERT_TRUE(off.offlineHint());
+  off.onTouch(Touch::Down, 160, kOfflineTapY0 + 8, kOfflineHintMs + 1100);
+  off.onTouch(Touch::Up, 160, kOfflineTapY0 + 8, kOfflineHintMs + 1150);
+  TEST_ASSERT_TRUE(off.view().screen == Screen::WifiList);
+}
+
+void test_power_button_hold_plays_goodbye_then_powers_off() {
+  App app = appOnPage(34, kPagePower);
+  app.tick(2000, 600, 600);
+  drain(app);
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 2100);           // a quick tap is not enough
+  app.tick(2600, 600, 600);
+  app.onTouch(Touch::Up, kBtnX, kBtnY, 2700);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  TEST_ASSERT_FALSE(app.view().toast.empty());
+  drain(app);
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 3000);
+  TEST_ASSERT_EQUAL(kPressPower, app.view().pressedRow);
+  app.tick(3000 + kPowerHoldMs - 1, 600, 600);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+  app.tick(3000 + kPowerHoldMs, 600, 600);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::PowerOff);
+  auto fx = drain(app);
+  TEST_ASSERT_TRUE(has(fx, EffectType::Persist));
+  TEST_ASSERT_TRUE(has(fx, EffectType::Chime, static_cast<int>(ChimeKind::PowerOff)));
+  TEST_ASSERT_FALSE(has(fx, EffectType::PowerOff));       // the animation plays first
+  uint32_t t0 = 3000 + kPowerHoldMs;
+  app.onTouch(Touch::Up, kBtnX, kBtnY, t0 + 100);         // nothing cancels it
+  app.onButton(Btn::B, t0 + 200);
+  app.onFrame(incomingVoice("m1"), t0 + 300);             // a message lands: kept, no takeover
+  TEST_ASSERT_TRUE(app.view().screen == Screen::PowerOff);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.inbox().size()));
+  app.onFrame("{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"ring\",\"from\":\"papa\"}", t0 + 400);
+  auto frames = sentFrames(drain(app));
+  TEST_ASSERT_TRUE(frames.back().type == FrameType::Call && frames.back().action == CallAction::Decline);
+  app.tick(t0 + kPowerOffAnimMs - 1, 600, 600);
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::PowerOff));
+  app.tick(t0 + kPowerOffAnimMs, 600, 600);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::PowerOff));
+  app.tick(t0 + kPowerOffAnimMs + 500, 600, 600);
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::PowerOff));  // only once
+
+  App night = appOnPage(35, kPagePower);
+  night.tick(1000, 21 * 60, 600);
+  drain(night);
+  night.powerOff(1100);
+  TEST_ASSERT_FALSE(has(drain(night), EffectType::Chime)); // bedtime: silent
+}
+
+void test_boot_animation_then_home_or_wifi_setup() {
+  App app = makeApp(36);
+  app.boot(0);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Boot);
+  auto fx = drain(app);
+  TEST_ASSERT_FALSE(has(fx, EffectType::Chime));          // silent: bedtime is unknown at boot
+  TEST_ASSERT_TRUE(has(fx, EffectType::Vibrate, static_cast<int>(VibPattern::Heartbeat)));
+  app.onFrame(incomingVoice("m1"), 500);                  // no takeover during the intro
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Boot);
+  app.tick(kBootAnimMs - 1, 600, 600);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Boot);
+  app.tick(kBootAnimMs, 600, 600);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
+
+  App setup = makeApp(37);
+  setup.boot(0);
+  setup.enterWifiSetup(10);                               // no saved networks: scan during the intro
+  TEST_ASSERT_TRUE(setup.view().screen == Screen::Boot);
+  TEST_ASSERT_TRUE(has(drain(setup), EffectType::ScanWifi));
+  setup.onTouch(Touch::Down, 160, 120, 400);              // a tap skips the intro...
+  TEST_ASSERT_TRUE(setup.view().screen == Screen::WifiList);
+  setup.onTouch(Touch::Up, 160, 120, 450);                // ...and its release picks nothing
+  TEST_ASSERT_TRUE(setup.view().screen == Screen::WifiList);
+
+  App skip = makeApp(38);
+  skip.boot(0);
+  skip.onButton(Btn::C, 100);
+  TEST_ASSERT_TRUE(skip.view().screen == Screen::Home);   // the button only skipped the intro
+}
+
+void test_sleep_returns_to_the_record_page() {
+  App app = appOnPage(39, kPagePower);
+  app.tick(1000, 600, 600);
+  app.tick(1000 + 90000 + 10, 600, 600);
+  TEST_ASSERT_TRUE(app.view().asleep);
+  TEST_ASSERT_EQUAL(kPageRecord, app.view().homePage);
 }
 
 void test_without_calls_b_opens_prizes_and_rings_are_declined() {
@@ -668,8 +921,47 @@ void test_ask_times_out() {
   App app = makeApp(12);
   app.onButton(Btn::C, 0);
   holdButton(app, 100, 2000);
+  auto fx = drain(app);
+  const Effect* stop = findFx(fx, EffectType::StopRec);
+  TEST_ASSERT_NOT_NULL(stop);
+  std::string id = stop->a;
   app.tick(2100 + kAskTimeoutMs + 1, -1, -1);
   TEST_ASSERT_TRUE(app.view().askPhase == AskPhase::Error);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.view().askLog.size()));   // the chat box says so
+  TEST_ASSERT_TRUE(app.view().askLog[0].failed);
+  TEST_ASSERT_TRUE(app.view().askLog[0].a.find("no responde") != std::string::npos);
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Chime, static_cast<int>(ChimeKind::Error)));
+  // The answer turns up late while he's still there: it replaces the error and is spoken.
+  TEST_ASSERT_TRUE(app.onAskResult(id, true, "Q", "A", 2100 + kAskTimeoutMs + 5000));
+  TEST_ASSERT_TRUE(app.view().askPhase == AskPhase::Speaking);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(app.view().askLog.size()));
+  TEST_ASSERT_FALSE(app.view().askLog[0].failed);
+  TEST_ASSERT_EQUAL_STRING("A", app.view().askLog[0].a.c_str());
+  TEST_ASSERT_FALSE(app.onAskResult(id, true, "Q", "A", 2100 + kAskTimeoutMs + 6000));  // only once
+
+  // Asked again before the first answer came: the old answer is dropped, never played.
+  App again = makeApp(16);
+  again.onButton(Btn::C, 0);
+  holdButton(again, 100, 2000);
+  fx = drain(again);
+  std::string first = findFx(fx, EffectType::StopRec)->a;
+  again.tick(2100 + kAskTimeoutMs + 1, -1, -1);
+  again.onTouch(Touch::Down, 160, 120, 50000);              // hold the chat to ask again
+  again.onTouch(Touch::Up, 160, 120, 52000);
+  TEST_ASSERT_TRUE(again.view().askPhase == AskPhase::Thinking);
+  TEST_ASSERT_FALSE(again.onAskResult(first, true, "Q1", "A1", 53000));
+  TEST_ASSERT_TRUE(again.view().askPhase == AskPhase::Thinking);
+
+  // Left Chispa's screen: dropped too.
+  App gone = makeApp(17);
+  gone.onButton(Btn::C, 0);
+  holdButton(gone, 100, 2000);
+  fx = drain(gone);
+  std::string q = findFx(fx, EffectType::StopRec)->a;
+  gone.tick(2100 + kAskTimeoutMs + 1, -1, -1);
+  gone.onButton(Btn::B, 45000);
+  TEST_ASSERT_TRUE(gone.view().screen == Screen::Home);
+  TEST_ASSERT_FALSE(gone.onAskResult(q, true, "Q", "A", 46000));
 }
 
 void test_ai_hidden_when_disabled_or_bedtime() {
@@ -1291,7 +1583,14 @@ int main(int, char**) {
   RUN_TEST(test_ask_times_out);
   RUN_TEST(test_ask_conversation_follow_ups_and_scrolling);
   RUN_TEST(test_status_bar_tap_opens_wifi_setup);
-  RUN_TEST(test_volume_slider_drags_down_to_silent);
+  RUN_TEST(test_volume_page_slider);
+  RUN_TEST(test_swipe_turns_home_pages);
+  RUN_TEST(test_neighbour_icons_turn_the_carousel);
+  RUN_TEST(test_swipe_starting_on_record_button_drops_the_note);
+  RUN_TEST(test_wifi_page_and_offline_line_open_setup);
+  RUN_TEST(test_power_button_hold_plays_goodbye_then_powers_off);
+  RUN_TEST(test_boot_animation_then_home_or_wifi_setup);
+  RUN_TEST(test_sleep_returns_to_the_record_page);
   RUN_TEST(test_without_calls_b_opens_prizes_and_rings_are_declined);
   RUN_TEST(test_papa_c_shows_usage);
   RUN_TEST(test_inbox_items_expire_48h_after_arrival);

@@ -18,6 +18,11 @@ static const int kHintY = 228;
 static const int kBtnX = 160;
 static const int kBtnY = 100;
 static const int kBtnHitR = 58;
+// The home pages' button (record / power) sits a little higher and smaller, so the line
+// of text under it (lowres y kPageTextY) clears the ground band and the page dots.
+static const int kHomeBtnY = 88;
+static const int kHomeBtnHitR = 50;
+static const int kPageTextY = 72;
 
 // Lists (inbox, Wi-Fi networks)
 static const int kListTop = 26;
@@ -26,15 +31,46 @@ static const int kInboxRows = 4;
 static const int kWifiRowH = 36;
 static const int kWifiRows = 5;
 
-// Volume slider on the home screen, right of the big button (top = loudest; all the
-// way down = silent). Drag anywhere in the hit box.
-static const int kVolX = 268, kVolY0 = 44, kVolY1 = 140;
-static const int kVolHitX0 = 230, kVolHitX1 = 310, kVolHitY0 = 32, kVolHitY1 = 156;
+// The home screen is a carousel of four pages; swipe left/right between them and it
+// wraps around (left of the first page is the last). The status bar, rocket strip and
+// button labels stay put; only the middle slides.
+static const int kHomePages = 4;
+static const int kPageRecord = 0, kPageVolume = 1, kPageWifi = 2, kPagePower = 3;
+static const int kSwipeMinPx = 50;          // horizontal travel that turns a page
+static const unsigned kPageSlideMs = 260;   // slide animation
+// Each page shows small icons of its neighbours at the left and right edges; a tap on
+// one turns the carousel that way. Icon centres kPeekCx in from either edge; hit area:
+// x < kPeekW or x >= kW - kPeekW, kPeekY0..kPeekY1 (reaches the edge for easy thumbs).
+static const int kPeekCx = 28, kPeekW = 56, kPeekY0 = 40, kPeekY1 = 140;
+
+// Volume page: a small speaker over one slim slider. Tap the track or drag the knob;
+// left end = 0 = silent (chimes, voice notes and Chispa alike). The hit band is taller
+// and a bit wider than the track so small fingers find it.
+static const int kVolTrackX0 = 80, kVolTrackX1 = 240, kVolTrackY = 120;
+static const int kVolHitPadX = 20, kVolHitPadY = 24;
 static const int kVolumeSteps = 10;
 static const int kVolumeDefault = 7;
 
+// Wi-Fi page: a tap anywhere between the status bar and the rocket strip opens setup.
+static const int kPageTapY0 = 26;
+// Power page: hold the big button this long to turn the device off.
+static const unsigned kPowerHoldMs = 1500;
+
 // Status bar, right side (signal + battery): tap on the home screen to change Wi-Fi.
 static const int kWifiTapX0 = 236, kWifiTapY1 = 30;
+// Offline for a while: the line under the big button says so; tapping it opens Wi-Fi setup.
+static const unsigned kOfflineHintMs = 20000;
+static const int kOfflineTapY0 = 138;
+
+// pressedRow markers for home-screen controls held by the finger (the renderer
+// highlights them). Rows of lists use 0.., -1 is "nothing".
+static const int kPressStrip = -2, kPressUse = -3, kPressStatusWifi = -6, kPressPower = -7,
+                 kPressVolSlider = -8, kPressWifiPage = -11,
+                 kPressOffline = -12, kPressPeekPrev = -13, kPressPeekNext = -14;
+
+// Opening and closing animations
+static const unsigned kBootAnimMs = 2600;
+static const unsigned kPowerOffAnimMs = 2000;
 
 // Received messages are removed from the inbox this long after they arrived.
 static const int64_t kInboxKeepS = 48 * 3600;

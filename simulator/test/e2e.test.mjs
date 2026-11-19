@@ -166,6 +166,44 @@ app.go("Calling", now); draw("calling");
 app.go("Ringing", now); draw("ringing");
 app.vm.callConnectedMs = now - 75000;
 for (const fl of ["None", "Requested", "Mine", "Theirs"]) { app.go("InCall", now); app.vm.floor = fl; app.vm.peerLevel = 0.7; draw(`in call, floor ${fl}`); }
+// ---- home pages, swipes, power off and on
+app.go("Home", now);
+const swipeLeft = (t) => { app.onTouch("Down", 280, 60, t); app.onTouch("Move", 200, 62, t + 20); app.onTouch("Move", 60, 64, t + 40); app.onTouch("Up", 60, 64, t + 60); };
+swipeLeft(now);
+ok(app.vm.homePage === L.pageVolume, "a swipe to the left shows the volume page");
+now += 120; draw("volume page sliding in");
+now += 400; draw("volume page");
+const vx = (lvl) => L.volTrackX0 + ((L.volTrackX1 - L.volTrackX0) * lvl) / L.volumeSteps;
+app.onTouch("Down", vx(4), L.volTrackY, now); app.onTouch("Move", vx(9), L.volTrackY + 6, now + 50); draw("volume knob dragged");
+ok(app.vm.volume === 9 && app.vm.homePage === L.pageVolume, "dragging the knob sets the level and doesn't turn the page");
+app.onTouch("Up", vx(9), L.volTrackY + 6, now + 80);
+ok(app.popEffects().some((e) => e.type === "Chime"), "a beep at the new level on release");
+app.vm.volume = 0; draw("volume page, silent");
+swipeLeft(now); now += 400; draw("wifi page, offline");
+app.vm.connected = true; app.vm.wifiCurrent = "Casa Abuela"; draw("wifi page, connected");
+swipeLeft(now); now += 400; draw("power page");
+ok(app.vm.homePage === L.pagePower, "four pages");
+swipeLeft(now); now += 120; draw("carousel wrapping to the record page");
+ok(app.vm.homePage === L.pageRecord && app.vm.homePageDir === 1, "left of the last page is the first");
+app.onTouch("Down", 10, L.btnY, now); draw("previous-page icon pressed"); app.onTouch("Up", 10, L.btnY, now);
+ok(app.vm.homePage === L.pagePower && app.vm.homePageDir === -1, "the left icon turns back, around to the last page");
+now += 400;
+app.onTouch("Down", L.btnX, L.btnY, now); now += 700; draw("power button half held");
+now += 900; app.tick(now, 600, 700, 1761400000);
+ok(app.vm.screen === "PowerOff", "holding the power button starts the goodbye");
+const start = app.vm.screenSinceMs;
+for (const dt of [100, 1000, 1300, 1500, 1800, 1950]) { now = start + dt; draw(`power off at ${dt} ms`); }
+app.popEffects(); now = start + L.powerOffAnimMs; app.tick(now, 600, 700, 1761400000);
+ok(app.popEffects().some((e) => e.type === "PowerOff"), "then asks main.cpp to cut the power");
+app.boot(now);
+for (const dt of [0, 300, 700, 1000, 1300, 1700, 2400]) { const t0 = app.vm.screenSinceMs; now = t0 + dt; draw(`boot at ${dt} ms`); app.vm.screenSinceMs = t0; }
+now = app.vm.screenSinceMs + L.bootAnimMs; app.tick(now, 600, 700, 1761400000);
+ok(app.vm.screen === "Home", "home after the intro");
+app.vm.connected = false; app.vm.nowMs = 60000; now = 60000; app.go("Home", now);
+Object.assign(app.vm, { homePage: L.pageRecord, homePageFrom: L.pageRecord, homePageMs: 0, lastSend: { startMs: 0, id: "", kind: "voice", ms: 0, state: S.None } });
+draw("record page, offline hint");
+app.onTouch("Down", 160, L.offlineTapY0 + 8, now); app.onTouch("Up", 160, L.offlineTapY0 + 8, now);
+ok(app.vm.screen === "WifiList", "the offline line opens Wi-Fi setup");
 ok(ops > 1000, `renderer issued ${ops} draw calls`);
 
 console.log(failures ? `simulator e2e: ${failures} FAILED` : "simulator e2e: all passed");

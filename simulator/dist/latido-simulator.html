@@ -853,22 +853,37 @@ async function runAsk(deps, { wav, name, history = [] }) {
   let question = "";
   let status = "ok";
   let answer;
+  let early = null;  // speech started before the answer was cleared
+  const steps = [];  // "transcribe 1234" ...: where the time went, for the log
+  let tStep = t0;
+  const lap = (name) => { const n = Date.now(); steps.push(`${name} ${n - tStep}`); tStep = n; };
   try {
     question = cleanForSpeech(await deps.transcribe(wav), 300);
+    lap("transcribe");
     if (question.replace(/[^\p{L}\p{N}]/gu, "").length < 2) {
       status = "unheard";
       answer = SPOKEN.unheard;
     } else {
       step = "guard question";
-      if (!(await deps.guard(question)).safe) {
+      const safeQuestion = (await deps.guard(question)).safe;
+      lap("guard-q");
+      if (!safeQuestion) {
         status = "redirect";
         answer = SPOKEN.redirect;
       } else {
         step = "chat";
         const raw = cleanForSpeech(await deps.chat(kidSystemPrompt(name), question, history));
+        lap("chat");
         if (!raw) throw new Error("empty answer");
         step = "guard answer";
-        if (!(await deps.guard(question, raw)).safe) {
+        // Speech is made while Llama Guard checks the answer, so the two waits overlap.
+        // The audio leaves this function only if the check passes; an unsafe answer,
+        // or a check that fails, throws it away (fail closed, as before).
+        early = { text: raw, audio: deps.speak(raw) };
+        early.audio.catch(() => {});  // a failure is handled where it is awaited
+        const safeAnswer = (await deps.guard(question, raw)).safe;
+        lap("guard-a");
+        if (!safeAnswer) {
           status = "redirect";
           answer = SPOKEN.redirect;
         } else {
@@ -884,12 +899,12 @@ async function runAsk(deps, { wav, name, history = [] }) {
   const tThink = Date.now();
   let audio = null;
   try {
-    audio = await deps.speak(answer);
+    audio = await (status === "ok" && early && early.text === answer ? early.audio : deps.speak(answer));
   } catch (e) {
     log(`ask failed at speak: ${e && e.message}`);
     if (status === "ok") status = "error";
   }
-  log(`ask ${status} in ${tThink - t0} ms + speech ${Date.now() - tThink} ms`);
+  log(`ask ${status} in ${tThink - t0} ms + speech ${Date.now() - tThink} ms (${steps.join(", ")}; ${answer.length} chars)`);
   return { status, question, answer, audio };
 }
 
@@ -1556,18 +1571,28 @@ const ART = {"palette": {"0": "#0b0f2b", "1": "#1d2463", "2": "#3b3fa6", "3": "#
 // Kept close to the C++ so the simulator behaves like the device.
 // ======================================================================
 const L = {
-  W: 320, H: 240, btnX: 160, btnY: 100, btnHitR: 58, stripY0: 186, stripY1: 218,
+  W: 320, H: 240, btnX: 160, btnY: 100, btnHitR: 58, homeBtnY: 88, homeBtnHitR: 50, pageTextY: 72, stripY0: 186, stripY1: 218,
   useX0: 60, useX1: 260, useY0: 186, useY1: 216, giftRevealMs: 1800,
   callRingMs: 30000, callMaxTalkMs: 60000, callMaxMs: 45 * 60000,
   listTop: 26, inboxRowH: 46, inboxRows: 4, wifiRowH: 36, wifiRows: 5,
   minRecMs: 700, maxNoteMs: 30000, maxAskMs: 12000, askTimeoutMs: 40000,
+  // Home pages (Layout.h): a carousel (wraps around) of record, volume, Wi-Fi and power,
+  // with the neighbours shown as small icons at the edges (peek*).
+  homePages: 4, pageRecord: 0, pageVolume: 1, pageWifi: 2, pagePower: 3, swipeMinPx: 50, pageSlideMs: 260,
+  peekCx: 28, peekW: 56, peekY0: 40, peekY1: 140,
+  volTrackX0: 80, volTrackX1: 240, volTrackY: 120, volHitPadX: 20, volHitPadY: 24,
+  volumeSteps: 10, volumeDefault: 7, pageTapY0: 26, powerHoldMs: 1500, wifiTapX0: 236, wifiTapY1: 30,
+  offlineHintMs: 20000, offlineTapY0: 138, bootAnimMs: 2600, powerOffAnimMs: 2000,
 };
+const PRESS = { strip: -2, use: -3, statusWifi: -6, power: -7, volSlider: -8, wifiPage: -11, offline: -12, peekPrev: -13, peekNext: -14 };
 
 const A = {
   clamp01: (t) => (t < 0 ? 0 : t > 1 ? 1 : t),
   progress(start, now, dur) { if (dur === 0 || now <= start) return now >= start && dur === 0 ? 1 : 0; return A.clamp01((now - start) / dur); },
   easeOutCubic(t) { t = A.clamp01(t); const u = 1 - t; return 1 - u * u * u; },
   easeInCubic(t) { t = A.clamp01(t); return t * t * t; },
+  easeInOutSine(t) { return -(Math.cos(Math.PI * A.clamp01(t)) - 1) / 2; },
+  heartbeat(ms, k = 1) { const t = ms % 1100, b = (x, c, w, a) => a * Math.exp(-(((x - c) / w) ** 2)); return 1 + k * (b(t, 80, 45, 0.13) + b(t, 320, 50, 0.08)); },
   easeOutBack(t) { t = A.clamp01(t); const c1 = 1.70158, c3 = c1 + 1, u = t - 1; return 1 + c3 * u * u * u + c1 * u * u; },
   lerp: (a, b, t) => a + (b - a) * t,
   breathe(ms, period = 3200) { return 0.5 - 0.5 * Math.cos((2 * Math.PI * (ms % period)) / period); },
@@ -1656,8 +1681,10 @@ class App {
       bond: { enabled: true, known: false, fuel: 0, pos: 0, trips: 0, gifts: 0, waiting: false, mode: "normal" },
       giftMs: 0, giftId: "", couponId: "", walletPage: 0,
       callId: "", floor: "None", callConnectedMs: 0, floorMs: 0, peerLevel: 0,
-      asleep: false,
+      asleep: false, volume: L.volumeDefault, wifiCurrent: "",
+      homePage: L.pageRecord, homePageFrom: L.pageRecord, homePageDir: 1, homePageMs: 0, holdStartMs: 0,
     };
+    this.tracking = false; this.swiped = false; this.touchX0 = 0; this.touchY0 = 0; this.afterBoot = "Home"; this.powerOffSent = false;
     this.inbox = []; this.outbox = []; this.fx = []; this.lastActivity = 0; this.brightness = 0; this.idCounter = 0;
     this.activityAtSleep = 0; this.screenAtSleep = "Home"; this.swallowTouchUp = false;
     this.coupons = []; this.reveal = []; this.lastRing = 0;
@@ -1690,7 +1717,7 @@ class App {
     const v = this.vm, peer = this.cfg.peerName, mine = f.id === v.callId, s = v.screen;
     switch (f.action) {
       case "ring": {
-        const busy = ["Calling", "Ringing", "InCall", "Recording", "Updating"].includes(s) || (s === "Ask" && v.askPhase !== "Idle");
+        const busy = ["Calling", "Ringing", "InCall", "Recording", "Updating", "Boot", "PowerOff"].includes(s) || (s === "Ask" && v.askPhase !== "Idle");
         if (busy) return this.sendCall("decline", f.id, "busy");
         if (v.quiet) return this.sendCall("decline", f.id, "sleep");
         v.callId = f.id; this.lastRing = 0; this.lastActivity = now; this.go("Ringing", now);
@@ -1783,6 +1810,7 @@ class App {
   unread() { return this.inbox.filter((m) => !m.seen).length; }
   inboxPages() { return Math.max(1, Math.ceil(this.inbox.length / L.inboxRows)); }
   wifiPages() { return Math.max(1, Math.ceil(this.vm.networks.length / L.wifiRows)); }
+  static inHomeButton(x, y) { const dx = x - L.btnX, dy = y - L.homeBtnY; return dx * dx + dy * dy <= L.homeBtnHitR * L.homeBtnHitR; }
   static inButton(x, y) { const dx = x - L.btnX, dy = y - L.btnY; return dx * dx + dy * dy <= L.btnHitR * L.btnHitR; }
   inboxRowAt(x, y) {
     if (x < 6 || x >= L.W - 6 || y < L.listTop || y >= L.listTop + L.inboxRows * L.inboxRowH) return -1;
@@ -1829,7 +1857,7 @@ class App {
       this.emit("Vibrate", "Tap");
       if (!this.vm.quiet) this.emit("Chime", "Sent");
     } else {
-      Object.assign(this.vm, { askId: id, askPhase: "Thinking", askPhaseMs: now, question: "", answer: "" });
+      Object.assign(this.vm, { askId: id, askTimedOut: false, askPhase: "Thinking", askPhaseMs: now, question: "", answer: "" });
     }
   }
   onMicLevel(l) { this.vm.levels.push(A.clamp01(l)); if (this.vm.levels.length > 40) this.vm.levels.shift(); }
@@ -1841,7 +1869,9 @@ class App {
 
   onButton(b, now) {
     if (this.vm.asleep) { this.wake(now); return; }  // first press only turns the screen on
+    if (this.vm.screen === "PowerOff") return;
     this.lastActivity = now;
+    if (this.vm.screen === "Boot") return this.go(this.afterBoot, now);  // any button skips the intro
     const v = this.vm;
     switch (v.screen) {
       case "Home":
@@ -1897,21 +1927,26 @@ class App {
   }
 
   onTouch(phase, x, y, now) {
+    if (this.vm.screen === "PowerOff") return;
+    if (phase === "Move") {  // mirrors App::onTouch: a sideways drag that began on home turns the page
+      if (this.vm.asleep || !this.tracking || this.swiped) return;
+      if (this.vm.screen === "Home" && this.vm.pressedRow === PRESS.volSlider) { this.setVolumeLevel(App.volumeAt(x), true); return; }
+      const dx = x - this.touchX0, dy = y - this.touchY0;
+      if (Math.abs(dx) < L.swipeMinPx || Math.abs(dx) <= Math.abs(dy)) return;
+      if (this.vm.screen === "Recording" && now - this.vm.recStartMs < L.minRecMs) this.cancelRecording(now);
+      if (this.vm.screen !== "Home") { this.tracking = false; return; }
+      this.swiped = true; this.lastActivity = now;
+      this.turnPage(dx < 0 ? 1 : -1, now);
+      return;
+    }
     if (this.vm.asleep) { if (phase === "Down") { this.wake(now); this.swallowTouchUp = true; } return; }
     if (this.swallowTouchUp) { this.swallowTouchUp = false; if (phase === "Up") return; }
     this.lastActivity = now;
+    if (this.vm.screen === "Boot") { if (phase === "Down") { this.go(this.afterBoot, now); this.swallowTouchUp = true; } return; }
+    if (this.vm.screen !== "Home" && this.vm.screen !== "Recording") this.tracking = false;
     const v = this.vm;
     switch (v.screen) {
-      case "Home":
-        if (phase === "Down" && App.inButton(x, y)) this.startRecording("Note", now);
-        else if (v.bond.enabled && App.inStrip(x, y)) {
-          if (phase === "Down") { v.pressedRow = -2; break; }
-          if (v.pressedRow !== -2) break;
-          v.pressedRow = -1;
-          if (this.reveal.length) this.showNextGift(now); else { v.walletPage = 0; this.go("Wallet", now); }
-          this.emit("Vibrate", "Tap");
-        }
-        break;
+      case "Home": this.homeTouch(phase, x, y, now); break;
       case "Gift":
         if (phase === "Up") {
           if (now - v.screenSinceMs < L.giftRevealMs) v.screenSinceMs = now - L.giftRevealMs;
@@ -1931,7 +1966,7 @@ class App {
         if (phase === "Down" && App.inUse(x, y)) { v.pressedRow = -3; break; }
         if (phase === "Up" && v.pressedRow === -3) { v.pressedRow = -1; if (App.inUse(x, y)) this.redeem(v.couponId, now); }
         break;
-      case "Recording": if (phase === "Up") this.stopRecording(now); break;
+      case "Recording": if (phase === "Up") { this.tracking = false; this.stopRecording(now); } break;
       case "Incoming": if (phase === "Up") this.openItem(0, now); break;
       case "Inbox": {
         const row = this.inboxRowAt(x, y);
@@ -1979,6 +2014,82 @@ class App {
         } else if (phase === "Up") this.releaseFloor(now);
         break;
     }
+  }
+
+  // Mirrors App::inVolumeSlider / App::volumeAt.
+  static inVolumeSlider(x, y) {
+    return x >= L.volTrackX0 - L.volHitPadX && x < L.volTrackX1 + L.volHitPadX && y >= L.volTrackY - L.volHitPadY && y < L.volTrackY + L.volHitPadY;
+  }
+  static volumeAt(x) {
+    if (x <= L.volTrackX0) return 0;
+    if (x >= L.volTrackX1) return L.volumeSteps;
+    const span = L.volTrackX1 - L.volTrackX0;
+    return Math.floor(((x - L.volTrackX0) * L.volumeSteps + Math.floor(span / 2)) / span);
+  }
+  offlineHint() { return !this.vm.connected && this.vm.nowMs > L.offlineHintMs; }
+  setVolumeLevel(level, tick) {
+    level = Math.max(0, Math.min(L.volumeSteps, level));
+    if (level === this.vm.volume) return;
+    this.vm.volume = level;
+    this.emit("SetVolume", level);
+    if (tick) this.emit("Vibrate", "Tap");
+  }
+  turnPage(dir, now) {
+    const p = (this.vm.homePage + dir + L.homePages) % L.homePages;
+    Object.assign(this.vm, { homePageFrom: this.vm.homePage, homePage: p, homePageDir: dir, homePageMs: now, pressedRow: -1 });
+    this.emit("Vibrate", "Tap");
+  }
+  // Mirrors App::homeTouch.
+  homeTouch(phase, x, y, now) {
+    const v = this.vm;
+    if (phase === "Down") {
+      Object.assign(this, { tracking: true, swiped: false, touchX0: x, touchY0: y });
+      let press = -1;
+      if (x >= L.wifiTapX0 && y < L.wifiTapY1) press = PRESS.statusWifi;
+      else if (v.bond.enabled && App.inStrip(x, y)) press = PRESS.strip;
+      else if (y >= L.peekY0 && y < L.peekY1 && x < L.peekW) press = PRESS.peekPrev;
+      else if (y >= L.peekY0 && y < L.peekY1 && x >= L.W - L.peekW) press = PRESS.peekNext;
+      else if (v.homePage === L.pageRecord) {
+        if (App.inHomeButton(x, y)) { this.startRecording("Note", now); return; }
+        if (this.offlineHint() && y >= L.offlineTapY0 && y < L.stripY0) press = PRESS.offline;
+      } else if (v.homePage === L.pageVolume) {
+        if (App.inVolumeSlider(x, y)) { press = PRESS.volSlider; this.emit("Vibrate", "Tap"); this.setVolumeLevel(App.volumeAt(x), false); }
+      } else if (v.homePage === L.pageWifi) {
+        if (y >= L.pageTapY0 && y < L.stripY0) press = PRESS.wifiPage;
+      } else if (App.inHomeButton(x, y)) { press = PRESS.power; v.holdStartMs = now; }
+      v.pressedRow = press;
+      return;
+    }
+    const press = v.pressedRow, swiped = this.swiped;
+    v.pressedRow = -1; this.tracking = this.swiped = false;
+    if (swiped || press === -1) return;
+    if (press === PRESS.statusWifi || press === PRESS.offline || press === PRESS.wifiPage) { this.emit("Vibrate", "Tap"); this.enterWifiSetup(now); }
+    else if (press === PRESS.strip) {
+      if (this.reveal.length) this.showNextGift(now); else { v.walletPage = 0; this.go("Wallet", now); }
+      this.emit("Vibrate", "Tap");
+    }
+    else if (press === PRESS.peekPrev) this.turnPage(-1, now);
+    else if (press === PRESS.peekNext) this.turnPage(1, now);
+    else if (press === PRESS.volSlider) {
+      this.setVolumeLevel(App.volumeAt(x), true);
+      if (v.volume > 0 && !v.quiet) this.emit("Chime", "RecStart");
+    }
+    else if (press === PRESS.power) this.toast("Mantén presionado para apagar", now);
+  }
+  boot(now) {
+    this.afterBoot = "Home"; this.lastActivity = now;
+    this.go("Boot", now);
+    this.emit("Vibrate", "Heartbeat");
+  }
+  powerOff(now) {
+    if (this.vm.screen === "PowerOff") return;
+    if (this.vm.screen === "Recording") this.cancelRecording(now);
+    this.tracking = this.swiped = false;
+    this.emit("StopPlay"); this.emit("Persist"); this.emit("Vibrate", "Strong");
+    if (!this.vm.quiet) this.emit("Chime", "PowerOff");
+    Object.assign(this.vm, { asleep: false, toast: "" });
+    this.powerOffSent = false;
+    this.go("PowerOff", now);
   }
 
   onConnection(up, now) {
@@ -2061,18 +2172,24 @@ class App {
     if (v.screen === "Player") { v.playBlob = ""; this.go(v.returnTo, now); if (!ok) this.toast("No se pudo reproducir", now); }
     else if (v.screen === "Ask" && v.askPhase === "Speaking") { v.askPhase = "Answer"; v.askPhaseMs = now; }
   }
+  // Mirrors App::onAskResult: true if taken (only then is the answer spoken); a late
+  // answer to the question still on screen is welcome, a stale one is dropped.
   onAskResult(id, ok, question, answer, now) {
     const v = this.vm;
-    if (v.screen !== "Ask" || v.askPhase !== "Thinking" || id !== v.askId) return;
+    if (v.screen !== "Ask" || id !== v.askId) return false;
+    if (v.askPhase !== "Thinking" && !(v.askPhase === "Error" && v.askTimedOut)) return false;
+    v.askTimedOut = false;
     Object.assign(v, { question, answer, askPhaseMs: now });
     if (ok) v.askPhase = "Speaking";
     else { v.askPhase = "Error"; if (!v.answer) v.answer = "Algo falló. Intenta otra vez."; this.emit("Chime", "Error"); }
+    return true;
   }
   enterWifiSetup(now) {
+    if (this.vm.screen === "PowerOff") return;
     if (this.vm.screen === "Recording") this.cancelRecording(now);
     Object.assign(this.vm, { networks: [], scanning: true, wifiPage: 0 });
     this.emit("ScanWifi");
-    this.go("WifiList", now);
+    if (this.vm.screen === "Boot") this.afterBoot = "WifiList"; else this.go("WifiList", now);
   }
   onWifiScan(nets) { this.vm.scanning = false; this.vm.networks = [...nets].sort((a, b) => b.rssi - a.rssi); this.vm.wifiPage = 0; }
   onWifiJoin(ok, now) {
@@ -2087,7 +2204,7 @@ class App {
     if (v.connected) for (const o of this.outbox) if (o.sent && !o.isAck && now - o.lastTry >= this.cfg.retryMs) { this.emit("SendFrame", 0, o.frame); o.lastTry = now; }
     if (v.screen === "Recording" && now - v.recStartMs >= L.maxNoteMs) this.stopRecording(now);
     if (v.screen === "Ask" && v.askPhase === "Recording" && now - v.recStartMs >= L.maxAskMs) this.stopRecording(now);
-    if (v.screen === "Ask" && v.askPhase === "Thinking" && now - v.askPhaseMs >= L.askTimeoutMs) Object.assign(v, { askPhase: "Error", askPhaseMs: now, answer: `${v.aiName} no responde. Intenta otra vez.` });
+    if (v.screen === "Ask" && v.askPhase === "Thinking" && now - v.askPhaseMs >= L.askTimeoutMs) { Object.assign(v, { askPhase: "Error", askPhaseMs: now, askTimedOut: true, question: "", answer: `${v.aiName} no responde. Intenta otra vez.` }); this.emit("Chime", "Error"); }
     if (v.screen === "Incoming" && now - v.screenSinceMs >= this.cfg.incomingTimeoutMs) this.go("Home", now);
     if (v.screen === "Calling") {
       if (now - v.screenSinceMs >= L.callRingMs) { this.sendCall("end", v.callId, "timeout"); this.go("Home", now); this.toast(`${this.cfg.peerName} no contestó. Déjale un mensaje.`, now); }
@@ -2100,6 +2217,9 @@ class App {
       if (now - v.callConnectedMs >= L.callMaxMs) { this.sendCall("end", v.callId); this.endCallLocal("Llamada terminada", now); }
     }
     if (v.screen === "WifiJoin" && v.join === "Ok" && now - v.screenSinceMs >= 1800) this.go("Home", now);
+    if (v.screen === "Boot" && now - v.screenSinceMs >= L.bootAnimMs) this.go(this.afterBoot, now);
+    if (v.screen === "Home" && v.pressedRow === PRESS.power && now - v.holdStartMs >= L.powerHoldMs) this.powerOff(now);
+    if (v.screen === "PowerOff" && !this.powerOffSent && now - v.screenSinceMs >= L.powerOffAnimMs) { this.powerOffSent = true; this.emit("PowerOff"); }
     if (v.toast && now - v.toastMs >= 2500) v.toast = "";
     if (v.asleep) {
       const tookOver = v.screen !== "Home" && v.screen !== this.screenAtSleep;
@@ -2107,6 +2227,7 @@ class App {
     } else if (this.cfg.sleepAfterMs && this.sleepable() && now - this.lastActivity >= this.cfg.sleepAfterMs &&
                now - v.screenSinceMs >= this.cfg.sleepAfterMs) {
       if (v.screen !== "WifiList" && v.screen !== "WifiPass") this.go("Home", now);
+      Object.assign(v, { homePage: L.pageRecord, homePageFrom: L.pageRecord, homePageMs: 0 });
       v.asleep = true; v.toast = ""; this.screenAtSleep = v.screen; this.activityAtSleep = this.lastActivity;
     }
     const target = v.quiet && v.screen === "Home" && now - this.lastActivity >= this.cfg.dimAfterMs ? this.cfg.brightDim : this.cfg.brightNormal;
@@ -2133,7 +2254,8 @@ class PixelRenderer {
     this.particles = new ParticlePool(48);
     this.rng = new Rng(0xc0ffee);
     this.stars = Array.from({ length: 26 }, () => ({ x: this.rng.next() % 160, y: 12 + (this.rng.next() % 70), p: this.rng.next() % 9 }));
-    this.seen = { incoming: 0, send: 0, gift: 0, burst: "" };
+    this.seen = { incoming: 0, send: 0, gift: 0, burst: "", scene: 0 };
+    this.ox = 0;  // x offset for every lowres primitive (home pages sliding)
     this.last = 0;
     this.resize();
   }
@@ -2143,7 +2265,7 @@ class PixelRenderer {
     this.canvas.height = Math.round((r.height || 240) * dpr);
   }
   // ---- primitives (lowres)
-  rect(x, y, w, h, k) { this.l.fillStyle = ART.palette[k]; this.l.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+  rect(x, y, w, h, k) { this.l.fillStyle = ART.palette[k]; this.l.fillRect(Math.round(x) + this.ox, Math.round(y), Math.round(w), Math.round(h)); }
   circle(cx, cy, r, k) { cx = Math.round(cx); cy = Math.round(cy); for (let dy = -r; dy <= r; dy++) { const w = Math.floor(Math.sqrt(r * r - dy * dy)); this.rect(cx - w, cy + dy, 2 * w + 1, 1, k); } }
   ring(cx, cy, r, k) { for (let a = 0; a < 360; a += 4) { const t = (a * Math.PI) / 180; this.rect(cx + Math.round(Math.cos(t) * r), cy + Math.round(Math.sin(t) * r), 1, 1, k); } }
   sprite(name, x, y, s = 1, flip = false) {
@@ -2185,6 +2307,11 @@ class PixelRenderer {
     if (v.incomingSeq !== this.seen.incoming) { this.seen.incoming = v.incomingSeq; if (v.screen === "Incoming") this.particles.burst(80, 56, 26, this.rng, 1, 30, 90, 30); }
     if (v.lastSend.startMs && v.lastSend.startMs !== this.seen.send) { this.seen.send = v.lastSend.startMs; this.particles.burst(80, 54, 16, this.rng, v.lastSend.kind === "heart" ? 0 : 1, 25, 70, 40); }
     if (v.giftMs && v.giftMs !== this.seen.gift) { this.seen.gift = v.giftMs; this.particles.burst(80, 100, 20, this.rng, 1, 30, 90, 40); }
+    const intro = v.screen === "Boot" && t - v.screenSinceMs >= 1250;
+    if ((intro || v.screen === "PowerOff") && this.seen.scene !== v.screenSinceMs + 1) {
+      this.seen.scene = v.screenSinceMs + 1;
+      if (intro) this.particles.burst(80, 52, 18, this.rng, 0, 80, 140, 30); else this.particles.burst(80, 32, 12, this.rng, 0, 15, 45, 60);
+    }
     if (v.screen === "Gift" && t - v.screenSinceMs >= 1600 && this.seen.burst !== v.giftId) {
       this.seen.burst = v.giftId;
       this.particles.burst(80, 52, 40, this.rng, 1, 40, 120, 30); this.particles.burst(80, 52, 14, this.rng, 0, 30, 90, 30);
@@ -2195,11 +2322,13 @@ class PixelRenderer {
     const scene = { Home: this.home, Recording: this.recording, Incoming: this.incoming, Inbox: this.inboxScreen, Player: this.player, Ask: this.ask,
       WifiList: this.wifiList, WifiPass: this.wifiPass, WifiJoin: this.wifiJoin, Updating: this.updating,
       Gift: this.gift, Wallet: this.walletScreen, CouponView: this.couponView,
-      Calling: this.calling, Ringing: this.ringing, InCall: this.inCall }[v.screen];
+      Calling: this.calling, Ringing: this.ringing, InCall: this.inCall, Boot: this.bootScene, PowerOff: this.powerOffScene }[v.screen];
     const overlay = scene.call(this, app) || (() => {});
     this.drawParticles();
-    if (!["WifiList", "WifiPass", "WifiJoin", "Updating"].includes(v.screen)) this.hud(app);
-    this.toastDraw(app);
+    const bare = v.screen === "Boot" || v.screen === "PowerOff";
+    if (!bare && !["WifiList", "WifiPass", "WifiJoin", "Updating"].includes(v.screen)) this.hud(app);
+    if (!bare) this.toastDraw(app);
+    if (v.screen === "PowerOff") this.powerOffCollapse(app);
 
     const c = this.ctx, W = this.canvas.width, H = this.canvas.height;
     c.setTransform(1, 0, 0, 1, 0, 0);
@@ -2212,16 +2341,15 @@ class PixelRenderer {
   background(app) {
     const v = app.vm, t = v.nowMs;
     this.rect(0, 0, 160, 120, "0");
-    this.rect(0, 84, 160, 36, "1");
-    for (let x = 0; x < 160; x += 2) this.rect(x + ((x / 2) % 2), 82, 1, 1, "1");
-    for (const s of this.stars) {
+    const bare = v.screen === "Boot" || v.screen === "PowerOff";
+    if (!bare) {
+      this.rect(0, 84, 160, 36, "1");
+      for (let x = 0; x < 160; x += 2) this.rect(x + ((x / 2) % 2), 82, 1, 1, "1");
+    }
+    const shown = v.screen === "Boot" ? Math.floor(26 * A.progress(v.screenSinceMs, t, 700)) : 26;
+    for (const s of this.stars.slice(0, shown)) {
       const x = ((s.x - Math.floor(t / 400)) % 160 + 160) % 160;
       if ((Math.floor(t / 300) + s.p) % 9 > 1) this.rect(x, s.y, 1, 1, s.p % 3 ? "a" : "7");
-    }
-    if (v.screen === "Home" && !v.quiet) {
-      for (let k = -7; k <= 7; k++) this.line(80 + k * 6, 84, 80 + k * 34, 120, "2");
-      const ph = (t / 900) % 1;
-      for (let i = 0; i < 6; i++) { const f = (i + ph) / 6; this.rect(0, 84 + Math.round(36 * f * f), 160, 1, "2"); }
     }
     if (v.screen === "Recording" && Math.floor(t / 500) % 2 === 0) {
       this.rect(0, 11, 160, 1, "3"); this.rect(0, 109, 160, 1, "3"); this.rect(0, 11, 1, 99, "3"); this.rect(159, 11, 1, 99, "3");
@@ -2232,7 +2360,7 @@ class PixelRenderer {
     const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
     let err = dx + dy;
     for (let i = 0; i < 400; i++) {
-      if (x0 >= 0 && x0 < 160) this.rect(x0, y0, 1, 1, k);
+      if (x0 + this.ox >= 0 && x0 + this.ox < 160) this.rect(x0, y0, 1, 1, k);
       if (x0 === x1 && y0 === y1) break;
       const e2 = 2 * err;
       if (e2 >= dy) { err += dy; x0 += sx; }
@@ -2294,25 +2422,173 @@ class PixelRenderer {
       [S.Relayed]: ["ENVIADO", "7"], [S.Delivered]: ["ENTREGADO", "5"], [S.Seen]: [voice ? "¡LO ESCUCHÓ!" : "¡LO VIO!", "4"] }[ls.state] || null;
   }
 
+  // Mirrors Renderer::home and the page scenes in Renderer.cpp.
   home(app) {
     const v = app.vm, t = v.nowMs;
-    const pulse = A.breathe(t, 2000);
-    const fly = v.lastSend.startMs && t - v.lastSend.startMs < 900;
-    this.circle(80, 50, 27 + Math.round(pulse * 2), "c");
-    this.circle(80, 50, 24, "3");
-    this.circle(74, 43, 6, "c");
-    this.sprite("mic", 70, 36, 2);
-    if (fly) {
-      const p = A.progress(v.lastSend.startMs, t, 900), e = A.easeInCubic(p);
-      const y = Math.round(A.lerp(46, -20, e));
-      if (v.lastSend.kind === "heart") this.sprite("heart", 76, y, 1); else this.sprite("envelope", 66, y, 1);
+    for (let page = 0; page < L.homePages; page++) {
+      const off = this.pageOffset(v, page);
+      if (off === null) continue;
+      this.ox = off;
+      [this.recordPage, this.volumePage, this.wifiPage, this.powerPage][page].call(this, app);
     }
-    const st = this.statusText(v);
-    if (st) this.text(st[0], 80, 82, st[1], 1, "center");
-    else if (Math.floor(t / 700) % 4 !== 3) this.text("MANTÉN PARA HABLAR", 80, 82, "7", 1, "center");
+    this.ox = 0;
+    for (let p = 0; p < L.homePages; p++) this.rect(80 - L.homePages * 3 + p * 6, 89, 3, 2, p === v.homePage ? "4" : "a");
+    const nudge = Math.floor(t / 150) % 20 === 0 ? 1 : 0;
+    this.peekIcon((v.homePage + L.homePages - 1) % L.homePages, L.peekCx / 2 - nudge, L.homeBtnY / 2, v.pressedRow === PRESS.peekPrev);
+    this.peekIcon((v.homePage + 1) % L.homePages, 160 - L.peekCx / 2 + nudge, L.homeBtnY / 2, v.pressedRow === PRESS.peekNext);
     if (v.bond.enabled) this.strip(app);
     this.hints("BUZÓN", "LLAMAR", v.aiEnabled ? v.aiName.toUpperCase() : "", 0);
     if (app.unread() > 0) { const bx = 27 + this.textW("BUZÓN") / 2 + 6; this.circle(bx, 115, 4, "3"); this.text(String(Math.min(9, app.unread())), bx - 2, 112, "7"); }
+    const off = this.pageOffset(v, L.pageWifi);
+    if (off === null) return null;
+    const none = !v.wifiCurrent;
+    return () => this.hiText(none ? (v.connected ? "Conectado" : "Sin conexión") : v.wifiCurrent.slice(0, 26), 160 + off * 2, 108, 16, ART.palette[none && !v.connected ? "3" : "7"], "center");
+  }
+  pageOffset(v, page) {
+    const e = v.homePageMs ? A.easeOutCubic(A.progress(v.homePageMs, v.nowMs, L.pageSlideMs)) : 1;
+    if (e >= 1 || v.homePageFrom === v.homePage) return page === v.homePage ? 0 : null;
+    const dir = v.homePageDir;
+    if (page === v.homePage) return Math.round(dir * 160 * (1 - e));
+    if (page === v.homePageFrom) return Math.round(-dir * 160 * e);
+    return null;
+  }
+  // Mirrors Renderer::peekIcon.
+  peekIcon(page, cx, cy, pressed) {
+    this.circle(cx, cy, 10, pressed ? "4" : "1");
+    this.circle(cx, cy, 9, pressed ? "4" : page === L.pageRecord ? "3" : "2");
+    const k = pressed ? "b" : "7";
+    if (page === L.pageRecord) this.sprite("mic", cx - 5, cy - 7, 1);
+    else if (page === L.pageVolume) {
+      this.rect(cx - 5, cy - 2, 3, 5, k);
+      for (let i = 0; i < 4; i++) this.rect(cx - 2 + i, cy - 2 - i, 1, 5 + 2 * i, k);
+      this.rect(cx + 4, cy - 2, 1, 5, k);
+      this.rect(cx + 6, cy - 4, 1, 9, k);
+    } else if (page === L.pageWifi) {
+      for (let r = 3; r <= 7; r += 4)
+        for (let a = 225; a <= 315; a += 8) {
+          const rad = (a * Math.PI) / 180;
+          this.rect(cx + Math.round(Math.cos(rad) * r), cy + 4 + Math.round(Math.sin(rad) * r), 1, 1, k);
+        }
+      this.rect(cx, cy + 3, 2, 2, k);
+    } else {
+      for (let a = 0; a < 360; a += 15) {
+        if (a > 240 && a < 300) continue;
+        const rad = (a * Math.PI) / 180;
+        this.rect(cx + Math.round(Math.cos(rad) * 5), cy + 1 + Math.round(Math.sin(rad) * 5), 1, 1, k);
+      }
+      this.rect(cx, cy - 6, 1, 6, k);
+    }
+  }
+  recordPage(app) {
+    const v = app.vm, t = v.nowMs;
+    this.circle(80, L.homeBtnY / 2, 23 + Math.round(A.breathe(t, 2000) * 2), "c");
+    this.circle(80, L.homeBtnY / 2, 21, "3");
+    this.circle(74, L.homeBtnY / 2 - 6, 5, "c");
+    this.sprite("mic", 70, L.homeBtnY / 2 - 14, 2);
+    if (v.lastSend.startMs && t - v.lastSend.startMs < 900) {
+      const y = Math.round(A.lerp(40, -20, A.easeInCubic(A.progress(v.lastSend.startMs, t, 900))));
+      if (v.lastSend.kind === "heart") this.sprite("heart", 76, y, 1); else this.sprite("envelope", 66, y, 1);
+    }
+    let st = this.statusText(v);
+    if (!st && app.offlineHint()) st = [Math.floor(t / 2500) % 2 ? "SIN CONEXIÓN" : "TOCA AQUÍ PARA EL WI-FI", v.pressedRow === PRESS.offline ? "4" : "3"];
+    if (st) this.text(st[0], 80, L.pageTextY, st[1], 1, "center");
+    else if (Math.floor(t / 700) % 4 !== 3) this.text("MANTÉN PARA HABLAR", 80, L.pageTextY, "7", 1, "center");
+  }
+  // Mirrors Renderer::volumePage.
+  volumePage(app) {
+    const v = app.vm, held = v.pressedRow === PRESS.volSlider;
+    this.text("VOLUMEN", 80, 16, "7", 1, "center");
+    const sx = 74, sy = 40;
+    this.rect(sx - 6, sy - 3, 4, 7, "7");
+    for (let i = 0; i < 5; i++) this.rect(sx - 2 + i, sy - 3 - i, 1, 7 + 2 * i, "7");
+    if (v.volume === 0) { this.line(sx + 6, sy - 4, sx + 13, sy + 3, "3"); this.line(sx + 13, sy - 4, sx + 6, sy + 3, "3"); }
+    else {
+      const waves = v.volume <= 3 ? 1 : v.volume <= 6 ? 2 : 3;
+      for (let w = 0; w < waves; w++)
+        for (let a = -50; a <= 50; a += 10) {
+          const rad = (a * Math.PI) / 180, r = 7 + w * 4;
+          this.rect(sx + 1 + Math.round(Math.cos(rad) * r), sy + Math.round(Math.sin(rad) * r), 1, 1, "5");
+        }
+    }
+    const x0 = L.volTrackX0 / 2, x1 = L.volTrackX1 / 2, ty = L.volTrackY / 2;
+    const kx = x0 + Math.floor(((x1 - x0) * v.volume) / L.volumeSteps);
+    this.rect(x0, ty - 1, x1 - x0, 2, "1");
+    if (kx > x0) this.rect(x0, ty - 1, kx - x0, 2, v.volume > 7 ? "4" : "5");
+    for (let i = 0; i <= L.volumeSteps; i++) this.rect(x0 + Math.floor(((x1 - x0) * i) / L.volumeSteps), ty + 3, 1, 1, i <= v.volume ? "a" : "1");
+    this.circle(kx, ty, held ? 5 : 4, held ? "4" : "7");
+    if (v.volume === 0) this.text("SILENCIO", 80, L.pageTextY, "3", 1, "center");
+    else this.text(`${v.volume} DE ${L.volumeSteps}`, 80, L.pageTextY, "a", 1, "center");
+  }
+  wifiPage(app) {
+    const v = app.vm, cx = 80, cy = 44, k = v.connected ? "5" : v.wifiCurrent ? "4" : "a";
+    this.text("WI-FI", 80, 16, "7", 1, "center");
+    for (let r = 6; r <= 18; r += 6) for (let w = 0; w < 2; w++) for (let a = 225; a <= 315; a += 5) {
+      const rad = (a * Math.PI) / 180; this.rect(cx + Math.round(Math.cos(rad) * (r - w)), cy + Math.round(Math.sin(rad) * (r - w)), 1, 1, k);
+    }
+    this.rect(cx - 1, cy - 2, 3, 3, k);
+    if (!v.connected) { this.line(cx + 12, cy - 12, cx + 18, cy - 6, "3"); this.line(cx + 18, cy - 12, cx + 12, cy - 6, "3"); }
+    const on = v.pressedRow === PRESS.wifiPage;
+    this.rect(34, 63, 92, 11, on ? "4" : "3");
+    this.text("CAMBIAR DE RED", 80, 66, on ? "b" : "7", 1, "center");
+  }
+  powerPage(app) {
+    const v = app.vm, t = v.nowMs, holding = v.pressedRow === PRESS.power;
+    this.circle(80, L.homeBtnY / 2, 23 + (holding ? 0 : Math.round(A.breathe(t, 2400) * 2)), "2");
+    this.circle(80, L.homeBtnY / 2, 21, holding ? "c" : "b");
+    for (let w = 0; w < 3; w++) for (let a = 0; a < 360; a += 4) {
+      if (a > 235 && a < 305) continue;
+      const rad = (a * Math.PI) / 180; this.rect(80 + Math.round(Math.cos(rad) * (9 - w)), L.homeBtnY / 2 + 2 + Math.round(Math.sin(rad) * (9 - w)), 1, 1, "7");
+    }
+    this.rect(79, L.homeBtnY / 2 - 11, 3, 12, "7");
+    if (holding) {
+      const p = A.progress(v.holdStartMs, t, L.powerHoldMs);
+      for (let w = 0; w < 3; w++) for (let a = 0; a < 360 * p; a += 3) {
+        const rad = ((a - 90) * Math.PI) / 180; this.rect(80 + Math.round(Math.cos(rad) * (24 + w)), L.homeBtnY / 2 + Math.round(Math.sin(rad) * (24 + w)), 1, 1, "4");
+      }
+      this.text("SIGUE PRESIONANDO...", 80, L.pageTextY, "4", 1, "center");
+    } else if (Math.floor(t / 700) % 4 !== 3) this.text("MANTÉN PARA APAGAR", 80, L.pageTextY, "7", 1, "center");
+  }
+  bootScene(app) {
+    const v = app.vm, t = v.nowMs, e = t - v.screenSinceMs;
+    const pts = [[0, 60], [58, 60], [62, 57], [66, 60], [70, 62], [74, 38], [79, 74], [84, 60], [92, 55], [98, 60], [160, 60]];
+    const sweep = 160 * A.easeInOutSine(A.progress(v.screenSinceMs + 150, t, 750)), heart = e >= 850;
+    let hx = -1, hy = 60;
+    for (let i = 0; i + 1 < pts.length && pts[i][0] < sweep; i++) {
+      let [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      if (x1 > sweep) { const f = (sweep - x0) / (x1 - x0); x1 = x0 + Math.round((x1 - x0) * f); y1 = y0 + Math.round((y1 - y0) * f); }
+      this.line(x0, y0, x1, y1, heart ? "2" : "3"); hx = x1; hy = y1;
+    }
+    if (!heart && hx >= 0 && sweep < 160) this.rect(hx - 1, hy - 1, 3, 3, "7");
+    if (heart) {
+      let s = Math.max(1, Math.round(A.easeOutBack(A.progress(v.screenSinceMs + 850, t, 400)) * 5));
+      if (e > 1250 && A.heartbeat(e - 1250) > 1.06) s++;
+      this.sprite("heart", 80 - Math.floor((9 * s) / 2), 52 - Math.floor((8 * s) / 2), s);
+    }
+    const word = "LATIDO", x = 80 - Math.floor(this.textW(word, 2) / 2);
+    for (let i = 0; i < 6; i++) {
+      const at = 1300 + i * 90; if (e < at) break;
+      const drop = Math.round(A.lerp(-8, 0, A.easeOutBack(A.progress(v.screenSinceMs + at, t, 240))));
+      this.text(word[i], x + i * 12, 88 + drop, "7", 2);
+    }
+  }
+  powerOffScene(app) {
+    const v = app.vm, e = v.nowMs - v.screenSinceMs, s = 4 + (e < 900 && A.heartbeat(e) > 1.06 ? 1 : 0);
+    this.sprite("heart", 80 - Math.floor((9 * s) / 2), 48 - Math.floor((8 * s) / 2), s);
+    this.text("¡HASTA PRONTO!", 80, 84, "7", 1, "center");
+  }
+  powerOffCollapse(app) {
+    const v = app.vm, t = v.nowMs, since = v.screenSinceMs, e = t - since, l = this.l;
+    const fill = (x, y, w, h, c) => { l.fillStyle = c; l.fillRect(x, y, w, h); };
+    if (e < 900) return;
+    if (e < 1400) {
+      const h = Math.max(2, Math.round(120 * (1 - A.easeInCubic(A.progress(since + 900, t, 500))))), top = 60 - Math.floor(h / 2);
+      fill(0, 0, 160, top, "#000"); fill(0, top + h, 160, 120 - top - h, "#000");
+      if (h <= 6) fill(0, top, 160, h, ART.palette["7"]);
+      return;
+    }
+    fill(0, 0, 160, 120, "#000");
+    if (e < 1700) { const w = Math.max(2, Math.round(160 * (1 - A.easeInCubic(A.progress(since + 1400, t, 300))))); fill(80 - Math.floor(w / 2), 59, w, 2, ART.palette["7"]); }
+    else if (e < 1900) fill(79, 59, 2, 2, ART.palette[Math.floor(e / 60) % 2 ? "7" : "a"]);
   }
 
   recording(app) {
@@ -2807,7 +3083,7 @@ function chiptune(notes) {
     t += ms / 1000;
   }
 }
-const CHIMES = { Ring: [[1047, 110], [1319, 110], [1047, 110], [1319, 160]], Ringback: [[440, 380]], Incoming: [[659, 90], [988, 90], [1319, 180]], Sent: [[784, 60], [1175, 90]], Seen: [[1047, 70], [1568, 120]], LevelUp: [[523, 80], [659, 80], [784, 80], [1047, 200]], Error: [[330, 120], [220, 200]], RecStart: [[880, 50]] };
+const CHIMES = { PowerOff: [[784, 90], [659, 90], [523, 90], [392, 260]], Ring: [[1047, 110], [1319, 110], [1047, 110], [1319, 160]], Ringback: [[440, 380]], Incoming: [[659, 90], [988, 90], [1319, 180]], Sent: [[784, 60], [1175, 90]], Seen: [[1047, 70], [1568, 120]], LevelUp: [[523, 80], [659, 80], [784, 80], [1047, 200]], Error: [[330, 120], [220, 200]], RecStart: [[880, 50]] };
 
 // Placeholder "voice" when the microphone isn't available: a little chiptune babble.
 function babble(ms) {
@@ -2929,8 +3205,16 @@ function makeDevice(role) {
 
   const toLocal = (e) => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * 320, ((e.clientY - r.top) / r.height) * 240]; };
   let down = false, last = [0, 0];
-  canvas.addEventListener("pointerdown", (e) => { canvas.setPointerCapture(e.pointerId); down = true; last = toLocal(e); app.onTouch("Down", ...last, nowMs()); });
-  canvas.addEventListener("pointermove", (e) => { if (down) last = toLocal(e); });
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    if (dev.off) {  // the power button, in the simulator: tap the dark screen
+      dev.off = false; app.boot(nowMs());
+      if ($(`#net-${role}`).checked) setOnline(role, true);
+      return;
+    }
+    down = true; last = toLocal(e); app.onTouch("Down", ...last, nowMs());
+  });
+  canvas.addEventListener("pointermove", (e) => { if (down) { last = toLocal(e); app.onTouch("Move", ...last, nowMs()); } });
   const up = (e) => { if (!down) return; down = false; if (e.clientX !== undefined) last = toLocal(e); app.onTouch("Up", ...last, nowMs()); };
   canvas.addEventListener("pointerup", up);
   canvas.addEventListener("pointercancel", up);
@@ -3006,6 +3290,11 @@ async function runEffects(dev) {
       case "Vibrate": buzz(dev, e.arg); break;
       case "Chime": chiptune(CHIMES[e.arg] || CHIMES.Sent); break;
       case "Brightness": dev.bright = e.arg; break;
+      case "PowerOff":
+        dev.off = true;
+        log("", `${roleName(role)} device switched off (tap its screen to turn it on)`, "note");
+        setOnline(role, false);
+        break;
       case "StartRec":
         stopPlayback(dev);
         if (e.arg === "Call") { dev.callTx.start(); break; }
@@ -3037,8 +3326,7 @@ async function runEffects(dev) {
             if (!net.online[role]) { app.onAskResult(id, false, "", "Sin conexión.", nowMs()); return; }
             const r = await worker.ask(role, bytes, heard);
             const ok = r.status !== "error";
-            app.onAskResult(id, ok, r.question, r.answer, nowMs());
-            if (ok) speak(dev, r.answer, (p) => app.onPlayProgress(p), (k) => app.onPlayDone(k, nowMs()));
+            if (app.onAskResult(id, ok, r.question, r.answer, nowMs()) && ok) speak(dev, r.answer, (p) => app.onPlayProgress(p), (k) => app.onPlayDone(k, nowMs()));
           })();
         }
         break;
@@ -3156,7 +3444,7 @@ function frame() {
     runEffects(d);
     d.renderer.draw(d.app);
     // Asleep: the real panel is off; keep a faint image so the simulator stays readable.
-    d.canvas.style.filter = `brightness(${d.app.vm.asleep ? 0.12 : Math.max(0.3, (d.bright ?? 160) / 160)})`;
+    d.canvas.style.filter = `brightness(${d.off ? 0 : d.app.vm.asleep ? 0.12 : Math.max(0.3, (d.bright ?? 160) / 160)})`;
   }
   const fmt = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
   $("#clock-papa").textContent = fmt(mins.papa);
@@ -3206,6 +3494,7 @@ window.addEventListener("resize", () => Object.values(devices).forEach((d) => d.
   try { await document.fonts.ready; } catch {}
   makeDevice("papa");
   makeDevice("hijo");
+  for (const d of Object.values(devices)) d.app.boot(nowMs());  // the opening animation
   log("", "Simulator started. Both devices are connecting to the relay.", "note");
   await Promise.all([setOnline("papa", true), setOnline("hijo", true)]);
   renderBond();

@@ -53,7 +53,16 @@ class Renderer {
   void toast(const App& app);
   void particles();
   void home(const App& app);
-  void soundControls(const App& app);
+  void homePage(const App& app, int page);
+  int pageOffset(const ViewModel& v, int page) const;  // lowres x offset of a home page, or kOffscreen
+  void peekIcon(int page, int cx, int cy, bool pressed);
+  void recordPage(const App& app);
+  void volumePage(const App& app);
+  void wifiPage(const App& app);
+  void powerPage(const App& app);
+  void bootScene(const App& app);
+  void powerOffScene(const App& app);
+  void powerOffCollapse(const App& app);
   void usageScreen(const App& app);
   void usagePanel(const App& app);
   void recording(const App& app);
@@ -85,7 +94,9 @@ class Renderer {
   anim::Rng rng_{0xC0FFEEu};
   struct Star { uint8_t x, y, p; };
   Star stars_[26];
-  uint32_t last_ = 0, seenIncoming_ = 0, seenSend_ = 0, seenGift_ = 0;
+  uint32_t last_ = 0, seenIncoming_ = 0, seenSend_ = 0, seenGift_ = 0, seenScene_ = 0;
+  int ox_ = 0;  // x offset added to every lowres primitive (home pages sliding)
+  static const int kOffscreen = 1 << 16;
   std::string burstGift_;
   bool ready_ = false;
 };
