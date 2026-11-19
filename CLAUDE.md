@@ -33,8 +33,10 @@ on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
   handshakes are capped at 15 s so one stalled request can't block the net task.
   `tools/serial_log.py <port> logs/<role>.log` records a device without resetting it;
   any main-loop pass over 250 ms logs `slow loop`.
-- Known issue: the relay WebSocket (re)connect runs on the UI loop and can freeze the
-  screen for 1-5 s on a slow link; fixing it means moving the socket to its own task.
+- The relay WebSocket runs on its own task (`socketTask` in main.cpp): only that task
+  touches `ws`; frames and connection events cross to the main loop through queues.
+- Live calls are off: `AppConfig::calls` is false, rings are declined, and the call
+  audio path was removed from main.cpp (call screens and tests remain in the core).
 
 ## Rules that must not change without asking Sergio
 
