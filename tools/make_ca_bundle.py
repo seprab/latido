@@ -32,8 +32,9 @@ def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-    # cacert.pem: "<label>\n=====\n-----BEGIN CERTIFICATE-----...-----END CERTIFICATE-----"
-    blocks = re.findall(r"\n([^\n]+)\n=+\n(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)", text, re.S)
+    # cacert.pem: "<label>\n=====\n[# Fingerprint ...\n]-----BEGIN CERTIFICATE-----...-----END CERTIFICATE-----"
+    # (newer bundles put comment lines between the underline and the PEM)
+    blocks = re.findall(r"\n([^\n#]+)\n=+\n(?:#[^\n]*\n)*(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)", text, re.S)
     picked = [(label, pem) for label, pem in blocks if any(re.match(w, label.strip()) for w in WANTED)]
     if not picked:
         sys.exit("No matching roots found; is this the curl/Mozilla cacert.pem?")
