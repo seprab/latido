@@ -135,6 +135,12 @@ HttpResult http(const char* method, const String& path, const std::vector<uint8_
   } else {
     r.status = h.sendRequest(method);
   }
+  if (r.status < 0) {
+    char why[80] = "";
+    client.lastError(why, sizeof(why));
+    LOGF("http %s %s failed: %s (%s), wifi %d rssi %d", method, path.c_str(), HTTPClient::errorToString(r.status).c_str(),
+         why, WiFi.status(), WiFi.RSSI());
+  }
   if (r.status > 0) {
     r.xStatus = h.header("x-status");
     r.xQuestion = urlDecode(h.header("x-question"));
@@ -258,6 +264,18 @@ HttpResult askRelay(const Job& j) {
   // so a question is never asked twice.)
   if (reused && r.status < 0 && millis() - t0 < 3000) {
     LOGF("ask: warm connection was stale (%d), retrying", r.status);
+    warmConn.stop();
+    r = http("POST", "/ask", &j.body, "X-Ask-Session", session, nullptr, &warmConn);
+  }
+  // Behind a phone hotspot a new connection or the upload of his recording sometimes
+  // stalls (2026-11-19: a follow-up failed with -3 after 10 s; the relay never saw it).
+  // Retry once more if the relay cannot have the whole question: no connection (-1),
+  // headers or recording not fully sent (-2, -3). Never after it was all sent (e.g. a
+  // read timeout): the relay may be answering it, and a question is never asked twice.
+  bool unsent = r.status == HTTPC_ERROR_CONNECTION_REFUSED || r.status == HTTPC_ERROR_SEND_HEADER_FAILED ||
+                r.status == HTTPC_ERROR_SEND_PAYLOAD_FAILED;
+  if (unsent && millis() - t0 < 25000) {
+    LOGF("ask: question not delivered (%d), retrying", r.status);
     warmConn.stop();
     r = http("POST", "/ask", &j.body, "X-Ask-Session", session, nullptr, &warmConn);
   }
