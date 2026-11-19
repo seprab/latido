@@ -15,7 +15,6 @@
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <WiFiMulti.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <time.h>
@@ -51,7 +50,7 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.8.0";
+static const char* kFwVersion = "0.9.0";
 
 namespace {
 
@@ -66,7 +65,8 @@ const size_t kCacheEntries = 8;
 App* app = nullptr;
 Renderer* renderer = nullptr;
 WebSocketsClient ws;
-WiFiMulti wifiMulti;
+// Saved networks (ssid, password); the background reconnect picks the strongest one in range.
+std::vector<std::pair<String, String>> savedNets;
 Preferences prefs;
 String authHeader;
 bool socketStarted = false;
@@ -83,6 +83,10 @@ const int kBatteryCutoffMv = 3300;  // power off below this on battery, before d
 // ================================================================ HTTP (runs on the net task)
 
 void secure(WiFiClientSecure& c) {
+  // The library waits up to 120 s for a TLS handshake. Behind a slow hotspot a stalled
+  // one held the single net task for two minutes, and every question or voice note
+  // queued behind it (2026-11-19). Fail it sooner; callers already retry.
+  c.setHandshakeTimeout(15);
 #if LATIDO_TLS_INSECURE
   c.setInsecure();
 #else
@@ -109,12 +113,15 @@ struct HttpResult {
   String xStatus, xQuestion, xAnswer;
 };
 
+// conn: a connection opened ahead of time (see warmUp); it is used up by this request.
 HttpResult http(const char* method, const String& path, const std::vector<uint8_t>* body,
                 const char* extraName = nullptr, const String& extraValue = String(),
-                void (*progress)(size_t, size_t) = nullptr) {
+                void (*progress)(size_t, size_t) = nullptr, WiFiClientSecure* conn = nullptr) {
   HttpResult r;
-  WiFiClientSecure client;
-  secure(client);
+  uint32_t t0 = millis();
+  WiFiClientSecure own;
+  WiFiClientSecure& client = conn ? *conn : own;
+  if (!conn || !conn->connected()) secure(client);
   HTTPClient h;
   h.setTimeout(30000);
   if (!h.begin(client, String("https://") + LATIDO_HOST + path)) return r;
@@ -151,13 +158,14 @@ HttpResult http(const char* method, const String& path, const std::vector<uint8_
     }
   }
   h.end();
-  LOGF("http %s %s -> %d (%u bytes)", method, path.c_str(), r.status, static_cast<unsigned>(r.body.size()));
+  LOGF("http %s %s -> %d (%u bytes in %u ms)", method, path.c_str(), r.status, static_cast<unsigned>(r.body.size()),
+       static_cast<unsigned>(millis() - t0));
   return r;
 }
 
 // ================================================================ net task
 
-enum class JobType : uint8_t { Upload, Download, Ask, OtaCheck, Usage };
+enum class JobType : uint8_t { Upload, Download, Ask, OtaCheck, Usage, Warm };
 struct Job {
   JobType type;
   std::string id;
@@ -213,10 +221,61 @@ bool runOta(Result& res) {
   return Update.end(true) && Update.isFinished();
 }
 
+// Chispa: on the ESP32 a TLS handshake takes about a second, so it happens while he
+// is still asking. Starting a question posts Warm, which opens the connection, and
+// the Ask job then sends on it. Left unused for kWarmIdleMs (the question was
+// cancelled), it is closed to give the ~40 KB of internal RAM back.
+// Only the net task touches warmConn.
+WiFiClientSecure warmConn;
+uint32_t warmAt = 0;
+const uint32_t kWarmIdleMs = 20000;
+
+void warmUp() {
+  if (warmAt && warmConn.connected()) { warmAt = millis(); return; }
+  warmConn.stop();
+  secure(warmConn);
+  uint32_t t0 = millis();
+  bool ok = warmConn.connect(LATIDO_HOST, 443);
+  warmAt = ok ? millis() : 0;
+  char why[80] = "ok";
+  if (!ok) warmConn.lastError(why, sizeof(why));
+  LOGF("ask: connection warmed in %u ms (%s)", static_cast<unsigned>(millis() - t0), why);
+}
+
+void coolDown(bool force) {
+  if (!warmAt || (!force && millis() - warmAt < kWarmIdleMs)) return;
+  warmConn.stop();
+  warmAt = 0;
+}
+
+HttpResult askRelay(const Job& j) {
+  uint32_t t0 = millis();
+  bool reused = warmAt && warmConn.connected();
+  String session(j.session.c_str());
+  HttpResult r = http("POST", "/ask", &j.body, "X-Ask-Session", session, nullptr, &warmConn);
+  // A warm connection the server had already closed fails at once, before the relay
+  // saw the question: try once more on a fresh one. (A slow failure is not retried,
+  // so a question is never asked twice.)
+  if (reused && r.status < 0 && millis() - t0 < 3000) {
+    LOGF("ask: warm connection was stale (%d), retrying", r.status);
+    warmConn.stop();
+    r = http("POST", "/ask", &j.body, "X-Ask-Session", session, nullptr, &warmConn);
+  }
+  warmAt = 0;
+  warmConn.stop();
+  LOGF("ask: answered in %u ms (%s connection)", static_cast<unsigned>(millis() - t0), reused ? "warm" : "new");
+  return r;
+}
+
 void netTask(void*) {
   for (;;) {
     Job* j = nullptr;
-    if (xQueueReceive(jobs, &j, portMAX_DELAY) != pdTRUE || !j) continue;
+    if (xQueueReceive(jobs, &j, pdMS_TO_TICKS(5000)) != pdTRUE || !j) { coolDown(false); continue; }
+    if (j->type == JobType::Warm) {  // no result: only gets the Ask job's connection ready
+      if (WiFi.status() == WL_CONNECTED) warmUp();
+      delete j;
+      continue;
+    }
     Result* res = new Result();
     res->type = j->type;
     res->id = j->id;
@@ -234,7 +293,7 @@ void netTask(void*) {
           break;
         }
         case JobType::Ask: {
-          HttpResult r = http("POST", "/ask", &j->body, "X-Ask-Session", String(j->session.c_str()));
+          HttpResult r = askRelay(*j);
           res->ok = r.status == 200 && !r.body.empty();
           res->question = r.xQuestion.c_str();
           res->answer = r.xAnswer.c_str();
@@ -250,8 +309,11 @@ void netTask(void*) {
           res->body.swap(r.body);
           break;
         }
+        case JobType::Warm:
+          break;
       }
     }
+    coolDown(false);
     delete j;
     if (xQueueSend(results, &res, portMAX_DELAY) != pdTRUE) delete res;
   }
@@ -618,6 +680,7 @@ void playChime(ChimeKind k) {
     case ChimeKind::RecStart: chime.play({{880, 50}}); break;
     case ChimeKind::Ring: chime.play({{1047, 110}, {1319, 110}, {1047, 110}, {1319, 160}}); break;
     case ChimeKind::Ringback: chime.play({{440, 380}}); break;
+    case ChimeKind::PowerOff: chime.play({{784, 90}, {659, 90}, {523, 90}, {392, 260}}); break;
     default: chime.play({{784, 60}, {1175, 90}}); break;
   }
 }
@@ -635,7 +698,7 @@ int loadNetworks() {
   for (int i = 0; i < n; ++i) {
     String s = prefs.getString(("s" + String(i)).c_str(), "");
     String p = prefs.getString(("p" + String(i)).c_str(), "");
-    if (s.length()) wifiMulti.addAP(s.c_str(), p.c_str());
+    if (s.length()) savedNets.emplace_back(s, p);
   }
   prefs.end();
   return n;
@@ -657,8 +720,9 @@ void saveNetwork(const std::string& ssid, const std::string& pass) {
     if (static_cast<int>(ss.size()) >= kMaxNetworks) { ss.erase(ss.begin()); ps.erase(ps.begin()); }
     ss.push_back(ssid.c_str());
     ps.push_back(pass.c_str());
-    wifiMulti.addAP(ssid.c_str(), pass.c_str());
   }
+  savedNets.clear();
+  for (size_t i = 0; i < ss.size(); ++i) savedNets.emplace_back(ss[i], ps[i]);
   prefs.putInt("n", static_cast<int>(ss.size()));
   for (size_t i = 0; i < ss.size(); ++i) {
     prefs.putString(("s" + String(i)).c_str(), ss[i]);
@@ -668,6 +732,7 @@ void saveNetwork(const std::string& ssid, const std::string& pass) {
 }
 
 bool scanning = false, joining = false;
+bool autoScanning = false;  // background reconnect scan (not the setup list's)
 uint32_t joinStarted = 0;
 
 bool inSetup() {
@@ -705,11 +770,30 @@ void pumpWifi(uint32_t now) {
     lastSsidCheck = now;
     app->setWifiCurrent(WiFi.status() == WL_CONNECTED ? WiFi.SSID().c_str() : "");
   }
-  // Outside setup, keep trying saved networks; WiFiMulti picks the strongest one in range.
-  if (!inSetup() && !joining && WiFi.status() != WL_CONNECTED && (lastWifiTry == 0 || now - lastWifiTry >= 20000)) {
+  // Outside setup, keep trying saved networks: every 20 s an async scan, then WiFi.begin
+  // on the strongest saved network in range. Nothing here blocks: WiFiMulti::run did a
+  // synchronous scan (1-2 s) plus a connect wait, which froze the UI every 20 s offline.
+  if (autoScanning) {
+    int n = WiFi.scanComplete();
+    if (n != WIFI_SCAN_RUNNING) {
+      autoScanning = false;
+      const std::pair<String, String>* best = nullptr;
+      int bestRssi = -1000;
+      for (int i = 0; i < n; ++i)  // n < 0 (failed, or the setup list took the results): none
+        for (const auto& net : savedNets)
+          if (WiFi.SSID(i) == net.first && WiFi.RSSI(i) > bestRssi) { best = &net; bestRssi = WiFi.RSSI(i); }
+      if (n >= 0) WiFi.scanDelete();
+      if (best && !inSetup() && !joining && WiFi.status() != WL_CONNECTED) {
+        LOGF("wifi: joining %s (%d dBm)", best->first.c_str(), bestRssi);
+        WiFi.begin(best->first.c_str(), best->second.c_str());
+      }
+    }
+  }
+  if (!savedNets.empty() && !inSetup() && !joining && !scanning && !autoScanning &&
+      app->view().screen != Screen::Boot && WiFi.status() != WL_CONNECTED &&
+      (lastWifiTry == 0 || now - lastWifiTry >= 20000)) {
     lastWifiTry = now;
-    if (!displayAsleep) renderer->draw(*app);
-    wifiMulti.run(6000);
+    autoScanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
   }
 }
 
@@ -746,6 +830,25 @@ void startSocket() {
   LOGF("ws starting (wss://%s/ws)", LATIDO_HOST);
 }
 
+// ================================================================ power
+
+// The closing animation has played (App::powerOff): save everything, tell the relay
+// we're gone, go dark and cut the power. A press on the power button turns it back on.
+void powerDown() {
+  LOGF("power off (button)");
+  stopAllAudio();
+  M5.Power.setVibration(0);
+  prefs.begin("latido", false);
+  prefs.putString("inbox", app->serializeInbox().c_str());
+  prefs.putUChar("volume", static_cast<uint8_t>(soundLevel));
+  prefs.end();
+  if (socketStarted) ws.disconnect();  // Papá's side shows him offline right away
+  M5.Display.fillScreen(TFT_BLACK);
+  M5.Display.setBrightness(0);
+  delay(100);
+  M5.Power.powerOff();
+}
+
 // ================================================================ effects & results
 
 void runEffects(uint32_t now) {
@@ -773,6 +876,7 @@ void runEffects(uint32_t now) {
       case EffectType::StartRec:
         if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) startCallTx();
         else startRecording(static_cast<RecPurpose>(e.arg));
+        if (static_cast<RecPurpose>(e.arg) == RecPurpose::Ask) post(new Job{JobType::Warm, "", {}});
         break;
       case EffectType::StopRec: {
         if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) { stopCallTx(); break; }
@@ -801,6 +905,7 @@ void runEffects(uint32_t now) {
         joinStarted = now;
         break;
       case EffectType::SaveWifi: saveNetwork(e.a, e.b); break;
+      case EffectType::PowerOff: powerDown(); break;
     }
   }
   if (volumeSaveAt && now >= volumeSaveAt) {
@@ -848,13 +953,16 @@ void handleResults(uint32_t now) {
         }
         break;
       case JobType::Ask:
-        app->onAskResult(r->id, r->ok, r->question, r->answer, now);
-        if (r->ok) {
+        // Only an answer the App took is played: one that arrives after he asked again
+        // or left Chispa's screen must not start talking out of nowhere.
+        if (app->onAskResult(r->id, r->ok, r->question, r->answer, now) && r->ok) {
           // The relay answers in the voice-note format (LAD1); MP3 is only a fallback.
           bool lad1 = r->body.size() >= 4 && !memcmp(r->body.data(), "LAD1", 4);
           LOGF("ask answer: %u bytes, %s", static_cast<unsigned>(r->body.size()), lad1 ? "LAD1" : "MP3");
           if (lad1) playVoice(r->body);
           else playMp3(std::move(r->body));
+        } else if (r->ok) {
+          LOGF("ask answer dropped: nobody waiting for %s any more", r->id.c_str());
         }
         break;
       case JobType::Usage: {
@@ -939,6 +1047,7 @@ void dumpScreen() {
 //   "demo"                   show what a prize looks like (nothing is kept)
 //   "wipe"                   empty this device's inbox (before handing it over)
 //   "shot"                   dump the current frame (see dumpScreen)
+//   "off"                    play the closing animation and power off
 void readSerialCommands(uint32_t now) {
   static char line[32];
   static size_t len = 0;
@@ -960,6 +1069,7 @@ void readSerialCommands(uint32_t now) {
     else if (sscanf(line, "up %d %d", &x, &y) == 2) app->onTouch(Touch::Up, x, y, now);
     else if (sscanf(line, "move %d %d", &x, &y) == 2) app->onTouch(Touch::Move, x, y, now);
     else if (!strcmp(line, "wipe")) app->clearInbox(now);
+    else if (!strcmp(line, "off")) app->powerOff(now);
     else if (!strcmp(line, "demo")) app->previewGift("Cocinar la misma receta por videollamada", 1, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
     LOGF("serial: %s", line);
@@ -991,6 +1101,10 @@ void readInput(uint32_t now) {
   }
 }
 
+// While the screen is on the radio never sleeps: in modem sleep (even MIN_MODEM) it
+// only wakes for the access point's beacons, and behind an iPhone hotspot that made a
+// TLS handshake take 17 s and a 108 KB Chispa answer download at ~3 KB/s (2026-11-19,
+// Bogotá). Awake costs some battery, but only while the screen is on anyway.
 // While the screen sleeps the radio uses its deeper power save (it wakes for
 // every few beacons instead of every one, so frames arrive a little later) and
 // the speaker amplifier is powered down. The CPU clock is left alone: switching
@@ -1001,7 +1115,7 @@ void setLowPower(bool low) {
     if (!M5.Speaker.isPlaying()) M5.Speaker.end();
     WiFi.setSleep(WIFI_PS_MAX_MODEM);
   } else {
-    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    WiFi.setSleep(WIFI_PS_NONE);
     if (!recording && !callTx) M5.Speaker.begin();
   }
 }
@@ -1129,12 +1243,14 @@ void setup() {
   prefs.end();
   app->setVolume(volume);
   applyVolume(app->view().volume);
+  app->boot(millis());  // the opening animation; home (or Wi-Fi setup) follows it
 
   jobs = xQueueCreate(8, sizeof(Job*));
   results = xQueueCreate(8, sizeof(Result*));
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(WIFI_PS_NONE);  // the screen starts on (see setLowPower)
   M5.update();
   if (loadNetworks() == 0 || M5.Touch.getCount() > 0) app->enterWifiSetup(millis());
 
@@ -1208,6 +1324,9 @@ void loop() {
     if (app->view().screen == Screen::Ask)
       app->setAskLayout(renderer->askLines(), renderer->askVisible(), renderer->askLastStart());
   }
+  // A pass this long is a visible freeze (swipes stutter): say so, so it can be traced.
+  uint32_t took = millis() - now;
+  if (took > 250) LOGF("slow loop: %u ms (screen %d)", static_cast<unsigned>(took), static_cast<int>(app->view().screen));
   // Asleep, nothing needs 1 ms latency: a longer yield lets the idle task halt the CPU.
   delay(displayAsleep ? 20 : 1);
 }
