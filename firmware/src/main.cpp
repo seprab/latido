@@ -69,7 +69,7 @@ WebSocketsClient ws;
 std::vector<std::pair<String, String>> savedNets;
 Preferences prefs;
 String authHeader;
-bool socketStarted = false;
+volatile bool socketStarted = false;  // set once by socketTask
 uint32_t persistAt = 0, volumeSaveAt = 0, comboSince = 0, lastClockMs = 0, lastWifiTry = 0, nextOtaCheck = 60000;
 int myMinute = -1, peerMinute = -1;
 
@@ -653,21 +653,45 @@ void pumpWifi(uint32_t now) {
 
 // ================================================================ relay socket
 
-void onSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
-  uint32_t now = millis();
-  if (type == WStype_CONNECTED) LOGF("ws connected");
-  else if (type == WStype_DISCONNECTED) LOGF("ws disconnected (wifi %d, heap %u, largest internal %u)", WiFi.status(),
-                                             static_cast<unsigned>(ESP.getFreeHeap()),
-                                             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-  else if (type == WStype_ERROR) LOGF("ws error: %.*s", static_cast<int>(length), payload ? reinterpret_cast<const char*>(payload) : "");
-  if (type == WStype_CONNECTED) app->onConnection(true, now);
-  else if (type == WStype_DISCONNECTED && app->view().connected) app->onConnection(false, now);
-  else if (type == WStype_TEXT) {
-    app->onFrame(std::string(reinterpret_cast<const char*>(payload), length), now);
+// The socket runs on its own task: connecting (DNS, TCP, TLS) blocks for seconds on a
+// slow link, and on the main loop that froze the screen (up to 15 s behind a phone
+// hotspot, 2026-11-19). The WebSockets library is not thread-safe, so only socketTask
+// touches `ws`; it talks to the main loop through two queues, and the App stays
+// single-threaded (it only ever runs on the main loop).
+struct SockEvent {
+  enum Kind : uint8_t { Connected, Disconnected, Text } kind;
+  std::string text;
+};
+TaskHandle_t netTaskHandle = nullptr, socketTaskHandle = nullptr;
+QueueHandle_t sockIn;   // socketTask -> main loop: SockEvent*
+QueueHandle_t sockOut;  // main loop -> socketTask: std::string* (frames to send)
+volatile bool wsUp = false;         // ws.isConnected(), as last seen by socketTask
+volatile bool sockClosing = false;  // main loop asks for a clean disconnect (power off)
+
+void toMain(SockEvent* ev) {
+  // Waits if the main loop is behind (it drains every pass), so no frame is dropped.
+  if (xQueueSend(sockIn, &ev, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    LOGF("ws: main loop not draining, dropped an event");
+    delete ev;
   }
 }
 
-void startSocket() {
+void onSocketEvent(WStype_t type, uint8_t* payload, size_t length) {  // on socketTask
+  if (type == WStype_CONNECTED) {
+    LOGF("ws connected");
+    toMain(new SockEvent{SockEvent::Connected, {}});
+  } else if (type == WStype_DISCONNECTED) {
+    LOGF("ws disconnected (wifi %d, heap %u, largest internal %u)", WiFi.status(), static_cast<unsigned>(ESP.getFreeHeap()),
+         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    toMain(new SockEvent{SockEvent::Disconnected, {}});
+  } else if (type == WStype_ERROR) {
+    LOGF("ws error: %.*s", static_cast<int>(length), payload ? reinterpret_cast<const char*>(payload) : "");
+  } else if (type == WStype_TEXT) {
+    toMain(new SockEvent{SockEvent::Text, std::string(reinterpret_cast<const char*>(payload), length)});
+  }
+}
+
+void startSocket() {  // on socketTask
 #if LATIDO_TLS_INSECURE
   ws.beginSSL(LATIDO_HOST, 443, "/ws");
 #else
@@ -682,6 +706,40 @@ void startSocket() {
   LOGF("ws starting (wss://%s/ws)", LATIDO_HOST);
 }
 
+void socketTask(void*) {
+  for (;;) {
+    if (!socketStarted) {
+      if (WiFi.status() == WL_CONNECTED) startSocket();
+      else { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+    }
+    ws.loop();  // handles at most one incoming message per call
+    std::string* out = nullptr;
+    while (xQueueReceive(sockOut, &out, 0) == pdTRUE) {
+      ws.sendTXT(out->c_str());  // dropped if down: App re-sends its outbox on the next hello
+      delete out;
+    }
+    if (sockClosing) { ws.disconnect(); wsUp = false; sockClosing = false; vTaskDelete(nullptr); }
+    wsUp = ws.isConnected();
+    vTaskDelay(pdMS_TO_TICKS(wsUp ? 5 : 20));
+  }
+}
+
+void sendFrame(const std::string& frame) {  // main loop
+  std::string* out = new std::string(frame);
+  if (xQueueSend(sockOut, &out, 0) != pdTRUE) delete out;  // full: socket stuck, App retries
+}
+
+// Main loop: hands what the socket received to the App.
+void pumpSocket(uint32_t now) {
+  SockEvent* ev = nullptr;
+  while (xQueueReceive(sockIn, &ev, 0) == pdTRUE) {
+    if (ev->kind == SockEvent::Connected) app->onConnection(true, now);
+    else if (ev->kind == SockEvent::Disconnected) { if (app->view().connected) app->onConnection(false, now); }
+    else app->onFrame(ev->text, now);
+    delete ev;
+  }
+}
+
 // ================================================================ power
 
 // The closing animation has played (App::powerOff): save everything, tell the relay
@@ -694,7 +752,10 @@ void powerDown() {
   prefs.putString("inbox", app->serializeInbox().c_str());
   prefs.putUChar("volume", static_cast<uint8_t>(soundLevel));
   prefs.end();
-  if (socketStarted) ws.disconnect();  // Papá's side shows him offline right away
+  if (socketStarted) {  // Papá's side shows him offline right away
+    sockClosing = true;
+    for (int i = 0; i < 50 && sockClosing; ++i) delay(10);
+  }
   M5.Display.fillScreen(TFT_BLACK);
   M5.Display.setBrightness(0);
   delay(100);
@@ -715,7 +776,7 @@ void runEffects(uint32_t now) {
         volumeSaveAt = now + 1500;  // saved once the finger settles, not on every step
         break;
       case EffectType::SendFrame:
-        ws.sendTXT(e.frame.c_str());
+        sendFrame(e.frame);
         break;
       case EffectType::Vibrate: playVibration(static_cast<VibPattern>(e.arg)); break;
       case EffectType::Chime: playChime(static_cast<ChimeKind>(e.arg)); break;
@@ -1028,7 +1089,7 @@ void checkRelayHealth(uint32_t now) {
   const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const bool idle = app->view().asleep || app->view().screen == Screen::Home;
   const bool nothingPending = app->outboxSize() == 0 && uploads.empty() && !persistAt;
-  if (WiFi.status() != WL_CONNECTED || !socketStarted || ws.isConnected()) {
+  if (WiFi.status() != WL_CONNECTED || !socketStarted || wsUp) {
     relayLostSince = 0;
     if (idle && nothingPending && app->view().asleep && largest < 30000) {
       LOGF("restart: internal RAM fragmented (largest block %u)", static_cast<unsigned>(largest));
@@ -1095,7 +1156,14 @@ void setup() {
 
   jobs = xQueueCreate(8, sizeof(Job*));
   results = xQueueCreate(8, sizeof(Result*));
-  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+  // Stack sizes from measured use ("stacks free" in the log, 2026-11-19): net peaks near
+  // 7.3 KB, socket near 3.2 KB, with insecure TLS. Certificate checking needs a few KB
+  // more during handshakes, hence the margin. Both stacks come out of internal RAM,
+  // which every TLS connection also needs (~40 KB).
+  xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, &netTaskHandle, 0);
+  sockIn = xQueueCreate(16, sizeof(SockEvent*));
+  sockOut = xQueueCreate(16, sizeof(std::string*));
+  xTaskCreatePinnedToCore(socketTask, "socket", 8192, nullptr, 1, &socketTaskHandle, 0);
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(WIFI_PS_NONE);  // the screen starts on (see setLowPower)
@@ -1112,11 +1180,7 @@ void loop() {
   uint32_t now = millis();
 
   pumpWifi(now);
-  if (WiFi.status() == WL_CONNECTED && !socketStarted) startSocket();
-  if (socketStarted) {
-    // WebSocketsClient handles one message per loop() call.
-    for (int i = 0; i < 2; ++i) ws.loop();
-  }
+  pumpSocket(now);
 
   if (now - lastClockMs >= 10000 || lastClockMs == 0) {
     lastClockMs = now;
@@ -1135,8 +1199,13 @@ void loop() {
   static uint32_t lastStatus = 0;
   if (now - lastStatus >= 60000) {
     lastStatus = now;
+    // Smallest stack headroom each task has had (bytes), to size them: internal RAM is
+    // what a TLS handshake needs.
+    LOGF("stacks free: loop %u, net %u, socket %u", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
+         static_cast<unsigned>(netTaskHandle ? uxTaskGetStackHighWaterMark(netTaskHandle) : 0),
+         static_cast<unsigned>(socketTaskHandle ? uxTaskGetStackHighWaterMark(socketTaskHandle) : 0));
     LOGF("status: wifi %d rssi %d, ws %d, app connected %d peer %d, screen %d%s, batt %d mV vbus %d mV, batt %d mA, heap %u min %u largest internal %u",
-         WiFi.status(), WiFi.RSSI(), socketStarted ? static_cast<int>(ws.isConnected()) : -1,
+         WiFi.status(), WiFi.RSSI(), socketStarted ? static_cast<int>(wsUp) : -1,
          app->view().connected, app->view().peerOnline, static_cast<int>(app->view().screen),
          displayAsleep ? " (asleep)" : "", M5.Power.getBatteryVoltage(), M5.Power.getVBUSVoltage(), static_cast<int>(M5.Power.getBatteryCurrent()),
          static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
