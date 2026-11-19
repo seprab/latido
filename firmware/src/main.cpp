@@ -501,152 +501,6 @@ void pumpPlayback(uint32_t now) {
   }
 }
 
-// ---- live call audio (push-to-talk over the relay socket)
-// Transmit: the mic fills 40 ms slots; each finished slot is ADPCM-encoded and sent
-// as a binary WebSocket frame. Chunks recorded before the relay grants the floor are
-// held (up to 1 s) and flushed on grant, so the first word isn't cut off.
-// Receive: decoded chunks go into a ring buffer; playback starts after ~160 ms of
-// audio (jitter buffer) and re-buffers if the stream runs dry.
-const size_t kTxSlots = 4;
-const size_t kTxHoldChunks = 25;
-const size_t kRxRing = kVoiceRate * 3;
-const size_t kRxPrime = kCallChunkSamples * 4;
-
-AdpcmStream txStream;
-// The mic driver queues at most two recordings, so each slot holds several
-// network chunks: a slow pass of the main loop (UI frame, a send blocking on weak
-// Wi-Fi) must not leave the mic idle, or speech is lost. 4 x 40 ms = 160 ms each.
-const size_t kChunksPerSlot = 4;
-const size_t kSlotSamples = kCallChunkSamples * kChunksPerSlot;
-int16_t* txSlotMem = nullptr;  // kTxSlots * kSlotSamples, in PSRAM (internal RAM is kept for TLS)
-inline int16_t* txSlot(size_t i) { return txSlotMem + i * kSlotSamples; }
-
-void sendChunk(const int16_t* pcm);
-void sendSlot(const int16_t* slot) {
-  for (size_t k = 0; k < kChunksPerSlot; ++k) sendChunk(slot + k * kCallChunkSamples);
-}
-size_t txHead = 0, txQueued = 0;
-bool callTx = false;
-std::vector<std::vector<uint8_t>> txHeld;
-
-int16_t* rxRing = nullptr;
-size_t rxRead = 0, rxCount = 0;
-bool rxPrimed = false;
-// Like the mic, the speaker queues at most two buffers per channel; each holds up
-// to 160 ms so a slow pass of the main loop never leaves the speaker idle.
-const size_t kRxBlock = kCallChunkSamples * 4;
-int16_t* rxOutMem = nullptr;  // 3 * kRxBlock, in PSRAM
-size_t rxOutIdx = 0;
-
-float rms(const int16_t* p, size_t n) {
-  float sum = 0;
-  for (size_t i = 0; i < n; i += 4) sum += static_cast<float>(p[i]) * p[i];
-  return std::sqrt(sum / (n / 4)) / 6000.f;
-}
-
-// Per-turn call audio stats in the serial log, to see where call latency builds up.
-uint32_t txChunks = 0, txFirstMs = 0, rxChunks = 0, rxFirstMs = 0;
-
-void sendChunk(const int16_t* pcm) {
-  std::vector<uint8_t> c = adpcmEncodeChunk(txStream, pcm, kCallChunkSamples);
-  app->onMicLevel(rms(pcm, kCallChunkSamples));
-  Floor f = app->view().floor;
-  if (f == Floor::Mine) {
-    if (!txChunks) txFirstMs = millis();
-    txChunks += txHeld.size() + 1;
-    for (auto& h : txHeld) ws.sendBIN(h.data(), h.size());
-    txHeld.clear();
-    ws.sendBIN(c.data(), c.size());
-  } else if (f == Floor::Requested && txHeld.size() < kTxHoldChunks) {
-    txHeld.push_back(std::move(c));
-  }
-}
-
-void startCallTx() {
-  stopAllAudio();
-  M5.Speaker.end();
-  M5.Mic.begin();
-  txStream = AdpcmStream();
-  txHeld.clear();
-  txHead = txQueued = 0;
-  callTx = true;
-}
-
-void pumpCallTx() {
-  if (!callTx || !txSlotMem) return;
-  size_t inFlight = M5.Mic.isRecording();
-  while (txQueued > inFlight) {  // oldest queued slots have finished recording
-    sendSlot(txSlot((txHead + kTxSlots - txQueued) % kTxSlots));
-    --txQueued;
-  }
-  while (M5.Mic.isRecording() < 2 && txQueued < kTxSlots - 1) {
-    M5.Mic.record(txSlot(txHead), kSlotSamples, kVoiceRate);
-    txHead = (txHead + 1) % kTxSlots;
-    ++txQueued;
-  }
-}
-
-void stopCallTx() {
-  if (!callTx) return;
-  while (M5.Mic.isRecording()) delay(1);
-  while (txQueued > 0) {
-    sendSlot(txSlot((txHead + kTxSlots - txQueued) % kTxSlots));
-    --txQueued;
-  }
-  M5.Mic.end();
-  M5.Speaker.begin();
-  callTx = false;
-  txHeld.clear();
-  if (txChunks) LOGF("call tx: %u chunks (%u ms of audio) sent over %u ms", static_cast<unsigned>(txChunks),
-                     static_cast<unsigned>(txChunks * kCallChunkSamples * 1000 / kVoiceRate),
-                     static_cast<unsigned>(millis() - txFirstMs));
-  txChunks = 0;
-}
-
-void onCallAudio(const uint8_t* data, size_t len) {
-  if (callTx || app->view().screen != Screen::InCall || !rxRing) return;
-  std::vector<int16_t> pcm;
-  if (!adpcmDecodeChunk(data, len, pcm)) return;
-  if (!rxChunks) rxFirstMs = millis();
-  ++rxChunks;
-  app->onPeerLevel(rms(pcm.data(), pcm.size()));
-  for (int16_t s : pcm) {
-    if (rxCount == kRxRing) { rxRead = (rxRead + 1) % kRxRing; --rxCount; }  // drop oldest if far behind
-    rxRing[(rxRead + rxCount) % kRxRing] = s;
-    ++rxCount;
-  }
-}
-
-void resetCallRx() {
-  rxRead = rxCount = 0;
-  rxPrimed = false;
-  M5.Speaker.stop(2);
-}
-
-void pumpCallRx() {
-  if (callTx || !rxRing || !rxOutMem) return;
-  if (!rxPrimed) {
-    if (rxCount < kRxPrime) return;
-    rxPrimed = true;
-  }
-  while (M5.Speaker.isPlaying(2) < 2 && rxCount >= kCallChunkSamples) {
-    size_t n = std::min(rxCount, kRxBlock) / kCallChunkSamples * kCallChunkSamples;
-    int16_t* out = rxOutMem + rxOutIdx * kRxBlock;
-    for (size_t i = 0; i < n; ++i) out[i] = rxRing[(rxRead + i) % kRxRing];
-    rxRead = (rxRead + n) % kRxRing;
-    rxCount -= n;
-    M5.Speaker.playRaw(out, n, kVoiceRate, false, 1, 2);
-    rxOutIdx = (rxOutIdx + 1) % 3;
-  }
-  if (rxCount < kCallChunkSamples && !M5.Speaker.isPlaying(2)) {
-    rxPrimed = false;  // ran dry: buffer again before resuming
-    if (rxChunks) LOGF("call rx: %u chunks received over %u ms, played out", static_cast<unsigned>(rxChunks),
-                       static_cast<unsigned>(millis() - rxFirstMs));
-    rxChunks = 0;
-    app->onPeerLevel(0.f);
-  }
-}
-
 // ---- vibration and chiptune sounds, never blocking
 struct Step { uint16_t value, ms; };
 class Sequencer {
@@ -667,7 +521,7 @@ class Sequencer {
 };
 void vibOut(uint16_t v, uint16_t) { M5.Power.setVibration(static_cast<uint8_t>(v)); }
 void toneOut(uint16_t f, uint16_t ms) {
-  if (f && !recording && !callTx && !mp3 && !playingVoice) M5.Speaker.tone(f, ms, 1);
+  if (f && !recording && !mp3 && !playingVoice) M5.Speaker.tone(f, ms, 1);
 }
 Sequencer vib(vibOut), chime(toneOut);
 
@@ -809,10 +663,8 @@ void onSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
   if (type == WStype_CONNECTED) app->onConnection(true, now);
   else if (type == WStype_DISCONNECTED && app->view().connected) app->onConnection(false, now);
   else if (type == WStype_TEXT) {
-    if (length < 200 && memmem(payload, length, "\"t\":\"call\"", 10)) LOGF("ws < %.*s", static_cast<int>(length), payload);
     app->onFrame(std::string(reinterpret_cast<const char*>(payload), length), now);
   }
-  else if (type == WStype_BIN) onCallAudio(payload, length);
 }
 
 void startSocket() {
@@ -863,7 +715,6 @@ void runEffects(uint32_t now) {
         volumeSaveAt = now + 1500;  // saved once the finger settles, not on every step
         break;
       case EffectType::SendFrame:
-        if (e.frame.find("\"t\":\"call\"") != std::string::npos) LOGF("ws > %s", e.frame.c_str());
         ws.sendTXT(e.frame.c_str());
         break;
       case EffectType::Vibrate: playVibration(static_cast<VibPattern>(e.arg)); break;
@@ -874,12 +725,12 @@ void runEffects(uint32_t now) {
         if (!displayAsleep) M5.Display.setBrightness(e.arg);  // never light a sleeping panel
         break;
       case EffectType::StartRec:
-        if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) startCallTx();
-        else startRecording(static_cast<RecPurpose>(e.arg));
+        if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) break;  // calls are off on the devices
+        startRecording(static_cast<RecPurpose>(e.arg));
         if (static_cast<RecPurpose>(e.arg) == RecPurpose::Ask) post(new Job{JobType::Warm, "", {}});
         break;
       case EffectType::StopRec: {
-        if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) { stopCallTx(); break; }
+        if (static_cast<RecPurpose>(e.arg) == RecPurpose::Call) break;
         std::vector<uint8_t> data = stopRecording();
         if (e.a.empty()) break;  // cancelled or too short
         if (static_cast<RecPurpose>(e.arg) == RecPurpose::Note) {
@@ -896,7 +747,7 @@ void runEffects(uint32_t now) {
         if (voiceCache.count(e.a)) playVoice(voiceCache[e.a]);
         else { wantPlay = e.a; post(new Job{JobType::Download, e.a, {}}); }
         break;
-      case EffectType::StopPlay: wantPlay.clear(); stopAllAudio(); resetCallRx(); break;
+      case EffectType::StopPlay: wantPlay.clear(); stopAllAudio(); break;
       case EffectType::ScanWifi: WiFi.scanNetworks(true); scanning = true; break;
       case EffectType::JoinWifi:
         WiFi.disconnect();
@@ -1116,7 +967,7 @@ void setLowPower(bool low) {
     WiFi.setSleep(WIFI_PS_MAX_MODEM);
   } else {
     WiFi.setSleep(WIFI_PS_NONE);
-    if (!recording && !callTx) M5.Speaker.begin();
+    if (!recording) M5.Speaker.begin();
   }
 }
 
@@ -1229,10 +1080,7 @@ void setup() {
   app = new App(ac, esp_random());
   renderer = new Renderer(M5.Display);
   recBuf = static_cast<int16_t*>(ps_malloc(kRecMaxSamples * sizeof(int16_t)));
-  rxRing = static_cast<int16_t*>(ps_malloc(kRxRing * sizeof(int16_t)));
-  txSlotMem = static_cast<int16_t*>(ps_malloc(kTxSlots * kSlotSamples * sizeof(int16_t)));
-  rxOutMem = static_cast<int16_t*>(ps_malloc(3 * kRxBlock * sizeof(int16_t)));
-  if (!renderer->begin() || !recBuf || !rxRing) {
+  if (!renderer->begin() || !recBuf) {
     M5.Display.drawString("Sin memoria (PSRAM)", 10, 10);
     for (;;) delay(1000);
   }
@@ -1266,12 +1114,8 @@ void loop() {
   pumpWifi(now);
   if (WiFi.status() == WL_CONNECTED && !socketStarted) startSocket();
   if (socketStarted) {
-    // WebSocketsClient handles one message per loop() call, and one pass of this
-    // loop (with a UI frame) can take ~100 ms. Call audio arrives 25 times per
-    // second, so during a call drain the socket several times per pass;
-    // otherwise playback falls seconds behind the speaker.
-    int passes = app->view().screen == Screen::InCall ? 16 : 2;
-    for (int i = 0; i < passes; ++i) ws.loop();
+    // WebSocketsClient handles one message per loop() call.
+    for (int i = 0; i < 2; ++i) ws.loop();
   }
 
   if (now - lastClockMs >= 10000 || lastClockMs == 0) {
@@ -1301,8 +1145,6 @@ void loop() {
 
   readInput(now);
   pumpRecording();
-  pumpCallTx();
-  pumpCallRx();
   app->tick(now, myMinute, peerMinute, static_cast<int64_t>(time(nullptr)));
   static int loggedScreen = -1;
   if (static_cast<int>(app->view().screen) != loggedScreen) {
