@@ -45,7 +45,8 @@ on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
   hours, push-to-talk only, Q&A log visible to Sergio, remote kill switch.
 - Rocket/coupons: moves only on interactions (never with time, silence or visits); max one gift
   per Monday-Sunday week (Bogotá time); never goes backwards;
-  coupons never taken away; tuned by year simulations in `relay/test/bond.test.js`.
+  coupons are only removed by Papá from the phone app (Quitar), never automatically;
+  tuned by year simulations in `relay/test/bond.test.js`.
 - Bedtime (20:30-06:30 Bogotá on his device): silent, no takeover, calls auto-decline.
 - No copyrighted characters in the art; all sprites in `shared/pixel-art.txt` are original.
 - Never commit `firmware/include/config.h` or `ca_roots.h` (tokens / certs).

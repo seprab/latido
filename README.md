@@ -42,7 +42,7 @@ A pair of M5Stack Core2 devices with a retro game-console look, so a dad in Mont
 
 ## The rocket
 
-Coupons come only from using the devices: every voice note (10 points), listen (5), text (4) or heart (2) pushes the rocket forward by its points, up to 20 points a day. Time alone, silence and visits never move it. A trip is 100 points, and there is at most one coupon per Monday-Sunday week (Bogotá): a rocket that lands when this week's coupon is taken waits on the pad until Monday. It never flies backwards and coupons are never taken away. More contact means more frequent gifts:
+Coupons come only from using the devices: every voice note (10 points), listen (5), text (4) or heart (2) pushes the rocket forward by its points, up to 20 points a day. Time alone, silence and visits never move it. A trip is 100 points, and there is at most one coupon per Monday-Sunday week (Bogotá): a rocket that lands when this week's coupon is taken waits on the pad until Monday. It never flies backwards, and coupons only go away if you remove one yourself. More contact means more frequent gifts:
 
 | Over a year | A gift about every |
 |---|---|
@@ -57,6 +57,7 @@ Either side counts the same. Hearts alone can't carry it (one counts per day). T
 - Switch modes: **Visita** while you're together (the rocket and the fuel meter stay put) or **Pausa** for weeks he can't use the device (everything freezes).
 - See the next gift before he does (and change it), so you can plan with his grandmother.
 - Answer his requests with **Aceptar** or **Ahora no** plus a reason.
+- Remove a coupon with **Quitar** (it disappears from both devices, even one that's offline, the next time it connects). The rocket doesn't move back.
 - Edit the pool: 76 starter coupons, mostly quality time, each tagged "con Papá" or "con la abuela" and common / special / rare.
 
 The numbers live in `BOND` at the top of `relay/src/bond.js`; `relay/test/bond.test.js` simulates a year of habits, so you can retune and check in seconds.
@@ -125,7 +126,7 @@ cd firmware
 # bump kFwVersion in src/main.cpp, then:
 pio run -e hijo
 npx wrangler r2 object put latido-blobs/fw/hijo.bin --file .pio/build/hijo/firmware.bin --remote
-echo '{"version":"0.2.1"}' > /tmp/v.json
+echo '{"version":"0.9.1"}' > /tmp/v.json
 npx wrangler r2 object put latido-blobs/fw/hijo.json --file /tmp/v.json --remote
 ```
 
