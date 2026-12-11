@@ -372,7 +372,8 @@ async function loadBond() {
     del.type = "button";
     del.onclick = async () => {
       if (!confirm(`¿Quitar "${c.title}"? Desaparece también de su dispositivo.`)) return;
-      await api(`/coupons/${c.id}`, { method: "DELETE" });
+      const r = await (await api(`/coupons/${c.id}`, { method: "DELETE" })).json().catch(() => ({}));
+      if (r.error) alert(r.error.startsWith("his device needs") ? "Su dispositivo aún no tiene la actualización. Inténtalo cuando se haya actualizado." : `No se pudo: ${r.error}`);
       loadBond();
     };
     d.append(del);

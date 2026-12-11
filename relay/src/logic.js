@@ -9,6 +9,12 @@ import { advance, bondFrame, DEFAULT_POOL, drawCoupon, interact, pointsToGo, new
 
 export const PROTOCOL_VERSION = 1;
 export const ROLES = ["papa", "hijo"];
+const REMOVE_MIN_FW = "0.9.1";  // first firmware that understands removed coupons
+const olderThan = (a, b) => {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0);
+  return false;
+};
 export const MAX_TEXT_BYTES = 160;
 export const MIN_VOICE_MS = 300;
 export const MAX_VOICE_MS = 60000;
@@ -939,6 +945,9 @@ export class RelayCore {
     const all = await this.coupons();
     const c = all[id];
     if (!c) return { error: "unknown coupon" };
+    // Older firmware rejects the "removed" state and would keep the coupon forever.
+    const fw = (await this.store.get("fw:hijo")) || "";
+    if (fw && olderThan(fw, REMOVE_MIN_FW)) return { error: `his device needs firmware ${REMOVE_MIN_FW} first (it has ${fw})` };
     delete all[id];
     await this.store.put("coupons", all);
     for (const r of ROLES) await this.enqueue(r, `coupon.${id}.removed`, this.couponFrame(c, "removed"));

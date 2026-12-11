@@ -226,6 +226,9 @@ test("Papá can take a coupon back: both devices drop it, even one that was offl
   const { coupons, gifts } = await relay.bondStatus();
   const id = coupons[0].id;
   assert.equal(gifts, 1);
+  await relay.store.put("fw:hijo", "0.9.0");
+  assert.match((await relay.removeCoupon(id)).error, /needs firmware/, "old firmware would keep it: refuse");
+  await relay.store.put("fw:hijo", "0.10.0");
   assert.ok((await relay.removeCoupon(id)).ok);
   assert.equal(of(inbox.papa, "coupon").at(-1).state, "removed");
   assert.equal(of(inbox.papa, "bond").at(-1).gifts, 0);
