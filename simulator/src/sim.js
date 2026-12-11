@@ -1845,7 +1845,7 @@ async function renderAiLog() {
 // ---- rocket panel (the phone app's "Cohete" tab)
 async function renderBond() {
   const st = await relay.bondStatus();
-  const eta = st.eta_hours == null ? "paused" : st.eta_hours < 24 ? `~${st.eta_hours} h` : `~${Math.round(st.eta_hours / 24)} days`;
+  const eta = st.points_to_go == null ? "paused" : `${st.points_to_go} points to go`;
   $("#bondStatus").textContent = `Fuel ${st.fuel}%, trip ${Math.round(st.pos / 10)}%, next gift ${st.waiting ? "waiting for Monday" : eta}, ${st.gifts} unlocked so far`;
   document.querySelectorAll(".mode").forEach((b) => b.setAttribute("aria-checked", b.dataset.mode === st.mode));
   const nx = $("#nextGift");

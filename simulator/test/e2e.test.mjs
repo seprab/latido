@@ -108,11 +108,11 @@ apps.papa.onButton("B", now); await pump();
 ok(apps.papa.vm.screen === "Home" && apps.hijo.vm.screen === "Home" && apps.hijo.vm.toast === "Llamada terminada", "hanging up ends it on both");
 
 // ---- rocket: a landing unlocks a coupon, he redeems it, Papá says not now, then yes
-await relay.store.put("bond", { ...(await relay.loadBond()), fuel: 100, pos: 99.5 });
+await relay.store.put("bond", { ...(await relay.loadBond()), fuel: 100, pos: 99.5, at: Date.now() - 30 * 24 * 3600e3 });
 now += 1000;
-await relay.tickBond();  // relay clock is real time here; the rocket needs a little push
-await relay.store.put("bond", { ...(await relay.loadBond()), at: Date.now() - 3600e3, pos: 99.9 });
 await relay.tickBond(); await pump();
+ok((await relay.bondStatus()).pos < 1000 && !apps.hijo.reveal.length && apps.hijo.vm.screen !== "Gift", "a month of silence doesn't land the rocket");
+await relay.bump("text"); await pump();  // one more message does
 ok(apps.hijo.vm.screen === "Gift" || apps.hijo.reveal.length === 1, "a landing opens the gift box on his device");
 const cid = apps.hijo.vm.giftId || apps.hijo.reveal[0];
 ok(!!apps.hijo.coupon(cid), "coupon is in his wallet");
