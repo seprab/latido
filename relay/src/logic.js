@@ -11,7 +11,7 @@ export const PROTOCOL_VERSION = 1;
 export const ROLES = ["papa", "hijo"];
 const REMOVE_MIN_FW = "0.9.1";  // first firmware that understands removed coupons
 const olderThan = (a, b) => {
-  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  const pa = a.split(".").map((x) => parseInt(x, 10) || 0), pb = b.split(".").map((x) => parseInt(x, 10) || 0);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0);
   return false;
 };
