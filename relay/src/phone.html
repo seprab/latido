@@ -368,6 +368,14 @@ async function loadBond() {
   for (const c of s.coupons) {
     const d = el("div", "coupon");
     d.append(el("div", null, c.title), el("small", null, `${WHO[c.tag]} · ${{ wallet: "guardado", pending: "esperando tu respuesta", used: "usado" }[c.state]}`));
+    const del = el("button", "btn ghost", "Quitar");
+    del.type = "button";
+    del.onclick = async () => {
+      if (!confirm(`¿Quitar "${c.title}"? Desaparece también de su dispositivo.`)) return;
+      await api(`/coupons/${c.id}`, { method: "DELETE" });
+      loadBond();
+    };
+    d.append(del);
     w.append(d);
   }
   loadPool();

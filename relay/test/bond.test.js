@@ -218,6 +218,27 @@ test("Papá's device sees every coupon change and the whole list on reconnect", 
   assert.equal((await relay.store.list("q:papa:coupon")).length, 0, "nothing queued for Papá");
 });
 
+test("Papá can take a coupon back: both devices drop it, even one that was offline", async () => {
+  const { relay, inbox, online, plug } = setup();
+  await plug("papa");
+  await nearlyLanded(relay);
+  await relay.bump("voice");
+  const { coupons, gifts } = await relay.bondStatus();
+  const id = coupons[0].id;
+  assert.equal(gifts, 1);
+  assert.ok((await relay.removeCoupon(id)).ok);
+  assert.equal(of(inbox.papa, "coupon").at(-1).state, "removed");
+  assert.equal(of(inbox.papa, "bond").at(-1).gifts, 0);
+  const st = await relay.bondStatus();
+  assert.deepEqual([st.coupons.length, st.gifts], [0, 0]);
+  assert.ok((await relay.removeCoupon(id)).error, "unknown once removed");
+  await plug("hijo");  // was offline the whole time: gets the gift, then its removal
+  assert.deepEqual(of(inbox.hijo, "coupon").map((c) => c.state), ["new", "removed"]);
+  online.papa = false; inbox.papa.length = 0;
+  await plug("papa");
+  assert.equal(of(inbox.papa, "coupon").length, 0);
+});
+
 test("pool editing and validation", async () => {
   const { relay } = setup();
   const r = await relay.addPoolItem({ title: "Un día de pesca", tag: "papa", tier: "special" });

@@ -8,7 +8,7 @@
 //   GET  /fw/<role>.json|bin over-the-air updates
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
 //   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
-//   GET|POST /bond, POST /bond/reroll, POST /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
+//   GET|POST /bond, POST /bond/reroll, POST|DELETE /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
 import { chatText, isValidId, joinSpeech, NEURONS, parseGuard, RelayCore, runAsk, splitForSpeech, SPOKEN } from "./logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, wavToVoicePcm } from "./adpcm.js";
 import { PHONE_PAGE } from "./generated/phone_page.js";
@@ -250,6 +250,7 @@ export class Pair {
         return request.method === "POST" ? reply(await this.core.setBond(await body())) : json(await this.core.bondStatus());
       case "/bond-reroll": return reply(await this.core.rerollNext());
       case "/reset": return reply(await this.core.resetForHandover());
+      case "/coupon-remove": { const b = await body(); return reply(await this.core.removeCoupon(b.id)); }
       case "/decide": { const b = await body(); return reply(await this.core.decide(b.id, !!b.accept, b.note)); }
       case "/pool": return request.method === "POST" ? reply(await this.core.addPoolItem(await body())) : json(await this.core.pool());
       case "/pool-update": { const b = await body(); return reply(await this.core.updatePoolItem(b.id, b)); }
@@ -417,6 +418,7 @@ export default {
     }
     const coupon = path.match(/^\/coupons\/([A-Za-z0-9_-]{1,24})$/);
     if (coupon && request.method === "POST") return toDO("/decide", { method: "POST", body: { ...(await jsonBody()), id: coupon[1] } });
+    if (coupon && request.method === "DELETE") return toDO("/coupon-remove", { method: "POST", body: { id: coupon[1] } });
     if (path === "/pool") return request.method === "POST" ? toDO("/pool", { method: "POST", body: await jsonBody() }) : toDO("/pool");
     const item = path.match(/^\/pool\/([A-Za-z0-9_-]{1,32})$/);
     if (item && request.method === "POST") return toDO("/pool-update", { method: "POST", body: { ...(await jsonBody()), id: item[1] } });

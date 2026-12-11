@@ -117,7 +117,7 @@ export function validateFrame(o) {
       if (typeof o.title !== "string" || !o.title || utf8Bytes(o.title) > 64) return "bad title";
       if (!TAGS.includes(o.tag)) return "bad tag";
       if (!(o.tier in TIERS)) return "bad tier";
-      if (!["new", "wallet", "pending", "used"].includes(o.state)) return "bad state";
+      if (!["new", "wallet", "pending", "used", "removed"].includes(o.state)) return "bad state";
       if ("note" in o && (typeof o.note !== "string" || utf8Bytes(o.note) > 80)) return "bad note";
       return null;
     case "redeem":
@@ -931,6 +931,23 @@ export class RelayCore {
     await this.store.put("coupons", all);
     await this.sendCoupon(c, c.state, `coupon.${id}.${c.state}.${c.decided_at}`);
     return { ok: true, coupon: c };
+  }
+
+  // Papá takes a coupon back (phone app only). Both devices get a queued "removed"
+  // frame, so one that's offline drops it from its saved wallet when it reconnects.
+  async removeCoupon(id) {
+    const all = await this.coupons();
+    const c = all[id];
+    if (!c) return { error: "unknown coupon" };
+    delete all[id];
+    await this.store.put("coupons", all);
+    for (const r of ROLES) await this.enqueue(r, `coupon.${id}.removed`, this.couponFrame(c, "removed"));
+    const b = await this.syncBond();
+    const fixed = { ...b, gifts: Math.max(0, b.gifts - 1) };
+    await this.store.put("bond", fixed);
+    await this.broadcastBond(fixed);
+    this.log(`coupon removed: ${c.title}`);
+    return { ok: true };
   }
 
   async addPoolItem({ title, tag = "papa", tier = "common" }) {
