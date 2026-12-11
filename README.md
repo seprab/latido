@@ -20,7 +20,7 @@ A pair of M5Stack Core2 devices with a retro game-console look, so a dad in Mont
 - **Inbox (A).** The last 16 notes, with "hace 5 min" times and unread dots.
 - **Live calls (B).** Press B to ring the other device (or your phone). Once connected it's a live walkie-talkie: hold the big button to talk, release to listen. See "Live calls" below. Hearts can still be sent from the phone app.
 - **Chispa (C).** Hold to ask a question out loud; Chispa thinks (scanning eyes, antenna sparks), then answers out loud with the text in a speech bubble.
-- **The rocket.** A little pixel rocket flies between Montréal and Bogotá at the bottom of the home screen. Messages from either of you add fuel; fuel fades slowly when it's quiet. Each landing unlocks a hidden gift coupon ("VALE POR: Ir al cine juntos"), at most one a week, revealed with a gift box that shakes and bursts open. He keeps coupons in his wallet (tap the rocket) and taps "Usar" to redeem one; you accept or answer "Ahora no" from your phone, which puts it back in his wallet with your reason. See "The rocket" below.
+- **The rocket.** A little pixel rocket flies between Montréal and Bogotá at the bottom of the home screen. Every message from either of you pushes it forward; it never moves on its own. Each landing unlocks a hidden gift coupon ("VALE POR: Ir al cine juntos"), at most one a week, revealed with a gift box that shakes and bursts open. He keeps coupons in his wallet (tap the rocket) and taps "Usar" to redeem one; you accept or answer "Ahora no" from your phone, which puts it back in his wallet with your reason. See "The rocket" below.
 - **Bedtime** (20:30–06:30 in Bogotá): no sound, no vibration, no takeover, just a badge. Chispa is asleep.
 - **Offline.** Everything waits on the device and at the relay, and arrives in order later.
 - **Wi-Fi without a computer.** Pick a network and type the password on the device, or send it from your phone.
@@ -42,19 +42,19 @@ A pair of M5Stack Core2 devices with a retro game-console look, so a dad in Mont
 
 ## The rocket
 
-It's a bonus, never a punishment: the rocket never flies backwards, coupons are never taken away, and even weeks of silence still drift toward the next gift. More contact means more frequent gifts, up to one a week:
+Coupons come only from using the devices: every voice note (10 points), listen (5), text (4) or heart (2) pushes the rocket forward by its points, up to 20 points a day. Time alone, silence and visits never move it. A trip is 100 points, and there is at most one coupon per Monday-Sunday week (Bogotá): a rocket that lands when this week's coupon is taken waits on the pad until Monday. It never flies backwards and coupons are never taken away. More contact means more frequent gifts:
 
 | Over a year | A gift about every |
 |---|---|
-| Talking every day, or 4 days a week | week (the maximum) |
-| 3 days a week | 2.4 weeks |
-| 2 days a week | 5 weeks |
-| One message a week | 10 weeks |
-| Silence | 3 months |
+| Talking every day (even one voice note a day) | week (the maximum) |
+| 3 days a week | 1.7 weeks |
+| 2 days a week | 2.6 weeks |
+| One voice note a week | 7 weeks |
+| Silence | never |
 
-Either side counts the same. Hearts alone can't carry it (max 4 a day). From the phone app's **Cohete** tab you can:
+Either side counts the same. Hearts alone can't carry it (one counts per day). The fuel bar is just a "how much you've talked lately" meter: it fills with the same points and fades over time. From the phone app's **Cohete** tab you can:
 
-- Switch modes: **Visita** while you're together (fuel doesn't fade) or **Pausa** for weeks he can't use the device (everything freezes).
+- Switch modes: **Visita** while you're together (the rocket and the fuel meter stay put) or **Pausa** for weeks he can't use the device (everything freezes).
 - See the next gift before he does (and change it), so you can plan with his grandmother.
 - Answer his requests with **Aceptar** or **Ahora no** plus a reason.
 - Edit the pool: 76 starter coupons, mostly quality time, each tagged "con Papá" or "con la abuela" and common / special / rare.
