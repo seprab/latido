@@ -160,6 +160,37 @@ test("phone: text and hearts; bad input rejected", async () => {
   assert.ok(msgs(inbox.hijo).every((f) => f.from === "papa"));
 });
 
+test("phone Buzón: his messages listed, listening there tells his device and fuels once", async () => {
+  const { relay, inbox, plug, advance } = setup();
+  await plug("hijo");
+  await relay.voiceUploaded("hijo", { id: "v1", ms: 4200 });
+  await relay.receive("hijo", heart("h1").replace('"from":"papa","to":"hijo"', '"from":"hijo","to":"papa"'));
+  await relay.voiceUploaded("papa", { id: "mine", ms: 2000 });  // Papá's own notes don't show up
+  let box = await relay.phoneInbox();
+  assert.deepEqual(box.map((e) => [e.id, e.kind, e.heard]), [["h1", "heart", false], ["v1", "voice", false]]);
+  assert.equal(box[1].blob, "v1");
+  assert.equal(box[1].ms, 4200);
+
+  advance(20 * 3600e3);  // next day in Bogotá: today's points cap is already used up
+  const fuel = (await relay.bondStatus()).fuel;
+  assert.ok((await relay.phoneSeen("v1")).ok);
+  assert.equal((await relay.phoneInbox())[1].heard, true);
+  const seen = inbox.hijo.filter((f) => f.t === "ack" && f.id === "v1" && f.state === "seen");
+  assert.equal(seen.length, 1, "his device shows it was heard");
+  const after = (await relay.bondStatus()).fuel;
+  assert.ok(after > fuel, "listening counts");
+  await plug("papa");
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen", from: "papa", to: "hijo" }));
+  assert.equal((await relay.bondStatus()).fuel, after, "the device hearing it later doesn't count twice");
+  assert.ok((await relay.phoneSeen("nope")).error);
+
+  // The audio goes 48 h after Papá's device received it; so does the entry. Hearts go after 48 h.
+  advance(49 * 3600e3);
+  assert.deepEqual(await relay.expiredBlobs(), ["v1"]);
+  box = await relay.phoneInbox();
+  assert.deepEqual(box.map((e) => e.id), []);
+});
+
 test("Wi-Fi details pushed from the phone wait until the device is online", async () => {
   const { relay, inbox, plug } = setup();
   assert.equal((await relay.pushWifi({ ssid: "Casa Abuela", pass: "clave" })).delivered_now, false);
@@ -449,7 +480,8 @@ test("usage: counted per UTC day; questions stop before the free allowance", asy
 
 test("handover reset restarts the rocket and clears queues, but never takes coupons", async () => {
   const { relay, inbox, plug, advance } = setup();
-  await relay.phoneSend({ kind: "heart", lvl: 1 });           // queued for an offline hijo
+  assert.equal((await relay.phoneSend({ heart: 1 })).delivered_now, false);  // queued for an offline hijo
+  assert.equal((await relay.status()).hijo.queued, 1);
   await relay.store.put("bond", { ...(await relay.loadBond()), pos: 43.8, fuel: 94, trips: 1 });
   await plug("papa");
   inbox.papa.length = 0;

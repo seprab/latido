@@ -50,6 +50,11 @@ label { display:block; margin:12px 0 6px; color:var(--muted); font-size:14px; }
 .bar i { display: block; height: 100%; background: var(--yellow); }
 .bar.fuel i { background: var(--pink); }
 .modes button[aria-pressed="true"] { background: var(--yellow); color: #1b1446; }
+.inbox-item { display:flex; gap:12px; align-items:center; border-top:1px solid var(--line); padding:10px 0; }
+.inbox-item .what { flex:1; }
+.inbox-item small { color: var(--muted); display:block; }
+.inbox-item.new .what::before { content:"● "; color: var(--pink); }
+.inbox-item button { min-width:96px; }
 .coupon { border-top: 1px solid var(--line); padding: 10px 0; }
 .coupon small { color: var(--muted); display: block; }
 .pool-item { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; font-size: 15px; }
@@ -71,7 +76,7 @@ select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(
 
 <nav role="tablist">
   <button role="tab" aria-selected="true" data-tab="voz">Voz</button>
-  <button role="tab" aria-selected="false" data-tab="escribir">Escribir</button>
+  <button role="tab" aria-selected="false" data-tab="buzon" id="buzonTab">Buzón</button>
   <button role="tab" aria-selected="false" data-tab="cohete">Cohete</button>
   <button role="tab" aria-selected="false" data-tab="ia">IA</button>
   <button role="tab" aria-selected="false" data-tab="wifi">Wi‑Fi</button>
@@ -105,15 +110,11 @@ select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(
   </div>
 </section>
 
-<section id="escribir">
+<section id="buzon">
   <div class="card">
-    <p class="hint">Escribe y su dispositivo lo dirá en voz alta. Úsalo cuando no puedas grabar.</p>
-    <textarea id="ttsText" maxlength="400" placeholder="¡Hola campeón! ¿Cómo te fue hoy?"></textarea>
-    <div class="row">
-      <button class="btn ghost" id="ttsPreview" type="button">Escuchar</button>
-      <button class="btn" id="ttsSend" type="button">Enviar como voz</button>
-    </div>
-    <div class="msg" id="ttsMsg" aria-live="polite"></div>
+    <p class="hint">Sus mensajes de los últimos días. Escucharlos aquí también le avisa a su dispositivo que ya los oíste.</p>
+    <div id="inboxList"></div>
+    <div class="msg" id="inboxMsg" aria-live="polite"></div>
   </div>
 </section>
 
@@ -206,10 +207,12 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
   if (b.dataset.tab === "ia") loadAi();
   if (b.dataset.tab === "cohete") loadBond();
+  if (b.dataset.tab === "buzon") loadInbox();
 });
 
 async function refresh() {
   if (!token) return;
+  loadInbox().catch(() => {});
   try {
     const r = await api("/status");
     if (r.status === 401) { token = ""; needToken(); say($("#status"), "Token incorrecto"); return; }
@@ -228,6 +231,7 @@ function playPcm(pcm, rate) {
   const c = ctx(), buf = c.createBuffer(1, pcm.length, rate), ch = buf.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
   const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start();
+  return src;
 }
 
 async function upload(bytes, src) {
@@ -287,25 +291,54 @@ $("#heartBtn").onclick = async () => {
   say($("#vozMsg"), r.ok ? "Corazón enviado." : "No se pudo enviar.", !r.ok);
 };
 
-// ---------------------------------------------------------------- type to speech
-async function ttsNote() {
-  const text = $("#ttsText").value.trim();
-  if (!text) throw new Error("escribe algo primero");
-  const r = await api("/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-  const audio = await ctx().decodeAudioData(await r.arrayBuffer());
-  return adpcmEncode(toVoicePcm(audio.getChannelData(0), audio.sampleRate));
+// ---------------------------------------------------------------- his messages (Buzón)
+let playing = null, inboxNew = 0;
+function stopPlaying() { if (playing) { try { playing.stop(); } catch {} playing = null; } }
+const ago = (ts) => new Date(ts * 1000).toLocaleString("es-CO", { weekday: "short", hour: "numeric", minute: "2-digit" });
+async function loadInbox() {
+  const r = await api("/inbox");
+  if (!r.ok) return;
+  const box = await r.json();
+  inboxNew = box.filter((e) => !e.heard).length;
+  $("#buzonTab").textContent = inboxNew ? `Buzón (${inboxNew})` : "Buzón";
+  if (!$("#buzon").classList.contains("on")) return;
+  const list = $("#inboxList"); list.innerHTML = "";
+  if (!box.length) { list.append(el("div", "hint", "No hay mensajes suyos por ahora.")); return; }
+  for (const e of box) {
+    const row = el("div", `inbox-item${e.heard ? "" : " new"}`), what = el("div", "what");
+    const label = e.kind === "voice" ? `Nota de voz · ${Math.max(1, Math.round(e.ms / 1000))} s` : e.kind === "heart" ? "Un corazón ❤️" : e.txt;
+    what.append(el("div", null, label), el("small", null, ago(e.ts)));
+    row.append(what);
+    if (e.kind === "voice") {
+      const play = el("button", "btn", "Escuchar");
+      play.type = "button";
+      play.onclick = () => playMessage(e, play);
+      row.append(play);
+    } else if (!e.heard) {
+      api(`/inbox/${e.id}/seen`, { method: "POST" });  // seeing a heart or text is hearing it
+    }
+    list.append(row);
+  }
 }
-$("#ttsPreview").onclick = async () => {
-  say($("#ttsMsg"), "Generando voz…");
-  try { const n = await ttsNote(); const d = adpcmDecode(n); playPcm(d.pcm, d.rate); say($("#ttsMsg"), "Así lo escuchará."); }
-  catch (e) { say($("#ttsMsg"), `No se pudo (${e.message}).`, true); }
-};
-$("#ttsSend").onclick = async () => {
-  say($("#ttsMsg"), "Enviando…");
-  try { const r = await upload(await ttsNote(), "tts"); say($("#ttsMsg"), r.pushed ? "¡Enviado!" : "Enviado. Le llegará cuando se conecte."); $("#ttsText").value = ""; }
-  catch (e) { say($("#ttsMsg"), `No se pudo (${e.message}).`, true); }
-};
+async function playMessage(e, btn) {
+  const c = ctx(); c.resume();  // iOS: unlock audio inside the tap, before any await
+  stopPlaying();
+  btn.disabled = true;
+  say($("#inboxMsg"), "Cargando…");
+  try {
+    const r = await api(`/voice/${e.blob}`);
+    if (r.status === 404) throw new Error("ya no está disponible");
+    if (!r.ok) throw new Error(r.status);
+    const d = adpcmDecode(new Uint8Array(await r.arrayBuffer()));
+    if (!d) throw new Error("audio dañado");
+    await c.resume();
+    playing = playPcm(d.pcm, d.rate);
+    say($("#inboxMsg"), "");
+    if (!e.heard) { await api(`/inbox/${e.id}/seen`, { method: "POST" }); e.heard = true; }
+    loadInbox();
+  } catch (err) { say($("#inboxMsg"), `No se pudo reproducir (${err.message}).`, true); }
+  btn.disabled = false;
+}
 
 // ---------------------------------------------------------------- AI controls
 const toTime = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;

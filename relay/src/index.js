@@ -7,7 +7,7 @@
 //   POST /ask                ask the AI (LAD1 body) -> spoken answer (LAD1)
 //   GET  /fw/<role>.json|bin over-the-air updates
 // Papá's phone (Bearer TOKEN_PHONE), web app at /app
-//   POST /voice, POST /tts, POST /send, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
+//   POST /voice, POST /tts, POST /send, GET /inbox, POST /inbox/<id>/seen, POST /wifi, GET|POST /settings, GET /ai/log, GET /status
 //   GET|POST /bond, POST /bond/reroll, POST|DELETE /coupons/<id>, GET|POST /pool, POST|DELETE /pool/<id>
 import { chatText, isValidId, joinSpeech, NEURONS, parseGuard, RelayCore, runAsk, splitForSpeech, SPOKEN } from "./logic.js";
 import { adpcmDecode, adpcmEncode, adpcmInfo, pcmToWav, wavToVoicePcm } from "./adpcm.js";
@@ -234,6 +234,8 @@ export class Pair {
         return new Response(null, { status: 101, webSocket: client, headers: proto ? { "Sec-WebSocket-Protocol": "latido" } : {} });
       }
       case "/send": return reply(await this.core.phoneSend(await body()));
+      case "/inbox": return json(await this.core.phoneInbox());
+      case "/inbox-seen": { const b = await body(); return reply(await this.core.phoneSeen(b.id)); }
       case "/status": return json(await this.core.status());
       case "/voice-uploaded": return reply(await this.core.voiceUploaded(role, await body()));
       case "/wifi": return reply(await this.core.pushWifi(await body()));
@@ -393,6 +395,9 @@ export default {
     // Everything below is Papá-only
     if (!asPapa) return json({ error: "only Papá can do that" }, 403);
     if (path === "/send" && request.method === "POST") return toDO("/send", { method: "POST", body: await request.json().catch(() => ({})) });
+    if (path === "/inbox" && request.method === "GET") return toDO("/inbox");
+    const seen = path.match(/^\/inbox\/([A-Za-z0-9_-]{1,24})\/seen$/);
+    if (seen && request.method === "POST") return toDO("/inbox-seen", { method: "POST", body: { id: seen[1] } });
     if (path === "/wifi" && request.method === "POST") return toDO("/wifi", { method: "POST", body: await request.json().catch(() => ({})) });
     if (path === "/settings") {
       return request.method === "POST"
