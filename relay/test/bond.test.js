@@ -176,6 +176,26 @@ test("on reconnect his device gets the whole wallet", async () => {
   assert.ok(w.length >= 1);
 });
 
+test("Papá's device sees every coupon change and the whole list on reconnect", async () => {
+  const { relay, inbox, online, advance: adv, plug } = setup();
+  await plug("papa");
+  await nearlyLanded(relay);
+  adv(2 * D); await relay.tickBond();
+  const fresh = of(inbox.papa, "coupon").filter((c) => c.state === "new");
+  assert.equal(fresh.length, 1, "live push when his gift lands");
+  const id = fresh[0].id;
+  await plug("hijo");
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "redeem", id }));
+  assert.equal(of(inbox.papa, "coupon").at(-1).state, "pending", "Papá sees the request");
+  await relay.decide(id, true);
+  assert.equal(of(inbox.papa, "coupon").at(-1).state, "used");
+  online.papa = false; inbox.papa.length = 0;
+  await plug("papa");
+  const snap = of(inbox.papa, "coupon");
+  assert.deepEqual(snap.map((c) => [c.id, c.state]), [[id, "used"]], "used ones included for Papá");
+  assert.equal((await relay.store.list("q:papa:coupon")).length, 0, "nothing queued for Papá");
+});
+
 test("pool editing and validation", async () => {
   const { relay } = setup();
   const r = await relay.addPoolItem({ title: "Un día de pesca", tag: "papa", tier: "special" });

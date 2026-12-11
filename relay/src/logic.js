@@ -395,10 +395,9 @@ export class RelayCore {
 
     const bond = await this.syncBond();
     this.transport.send(role, JSON.stringify(bondFrame(bond)));
-    if (role === "hijo") {
-      for (const c of Object.values(await this.coupons())) {
-        if (c.state !== "used") this.transport.send(role, JSON.stringify(this.couponFrame(c, c.state)));
-      }
+    // His device keeps used coupons itself; Papá's gets the whole history (read-only).
+    for (const c of Object.values(await this.coupons())) {
+      if (role === "papa" || c.state !== "used") this.transport.send(role, JSON.stringify(this.couponFrame(c, c.state)));
     }
 
     const queued = (await this.store.list(`q:${role}:`)).sort((a, b) => a[1].seq - b[1].seq);
@@ -841,6 +840,13 @@ export class RelayCore {
     return f;
   }
 
+  // Coupon changes are queued for his device; Papá's device shows them read-only and
+  // gets the whole list again on every connect, so a live push is enough there.
+  async sendCoupon(c, state, key) {
+    await this.enqueue("hijo", key, this.couponFrame(c, state));
+    this.transport.send("papa", JSON.stringify(this.couponFrame(c, state)));
+  }
+
   // The next coupon is chosen ahead of time so Papá can see it and plan.
   async nextCoupon(pool) {
     let next = await this.store.get("next");
@@ -889,7 +895,7 @@ export class RelayCore {
     const all = await this.coupons();
     all[c.id] = c;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${c.id}.new`, this.couponFrame(c, "new"));
+    await this.sendCoupon(c, "new", `coupon.${c.id}.new`);
     await this.nextCoupon(await this.pool());  // pre-pick the following one
     this.log(`coupon unlocked: ${c.title}`);
     return c;
@@ -905,7 +911,7 @@ export class RelayCore {
     c.requested_at = this.nowSec();
     delete c.note;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${id}.pending`, this.couponFrame(c, "pending"));
+    await this.sendCoupon(c, "pending", `coupon.${id}.pending`);
     return { ok: true };
   }
 
@@ -921,7 +927,7 @@ export class RelayCore {
     c.decided_at = this.nowSec();
     if (note) c.note = note; else delete c.note;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${id}.${c.state}.${c.decided_at}`, this.couponFrame(c, c.state));
+    await this.sendCoupon(c, c.state, `coupon.${id}.${c.state}.${c.decided_at}`);
     return { ok: true, coupon: c };
   }
 
