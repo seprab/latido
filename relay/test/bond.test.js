@@ -1,7 +1,7 @@
 // Rocket + coupons. Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { advance, BOND, DEFAULT_POOL, drawCoupon, etaHours, interact, newBond, weekKey } from "../src/bond.js";
+import { advance, BOND, DEFAULT_POOL, drawCoupon, interact, newBond, pointsToGo, weekKey } from "../src/bond.js";
 import { MemoryStore, RelayCore } from "../src/logic.js";
 
 const H = 3600e3, D = 24 * H;
@@ -11,7 +11,10 @@ const MONDAY = Date.UTC(2026, 10, 16, 5);  // Monday 00:00 in Bogotá
 function year(plan, days = 364, mode = "normal") {
   let b = { ...newBond(MONDAY), mode };
   for (let d = 0; d < days; d++) {
-    for (const [h, k] of plan(d)) { b = advance(b, MONDAY + d * D + h * H).bond; b = interact(b, k, MONDAY + d * D + h * H); }
+    for (const [h, k] of plan(d)) {
+      const t = MONDAY + d * D + h * H;
+      b = advance(interact(advance(b, t).bond, k, t), t).bond;
+    }
     b = advance(b, MONDAY + (d + 1) * D).bond;
   }
   return b;
@@ -34,8 +37,23 @@ test("the pace is dynamic: more contact, more gifts", () => {
   const g = (plan) => year(plan).gifts;
   const daily = g(() => both), three = g((d) => (d % 7 < 3 ? both : [])), two = g((d) => (d % 7 < 2 ? both : []));
   const weekly = g((d) => (d % 7 === 5 ? [[10, "voice"], [12, "listen"]] : [])), silent = g(() => []);
-  assert.ok(daily > three && three > two && two > weekly && weekly >= silent, JSON.stringify({ daily, three, two, weekly, silent }));
-  assert.ok(silent >= 1, "even silence eventually brings a gift: it's a bonus, not a punishment");
+  assert.ok(daily > three && three > two && two > weekly && weekly > silent, JSON.stringify({ daily, three, two, weekly, silent }));
+  assert.ok(daily >= 50 && three >= 25 && two >= 15 && weekly >= 5 && weekly <= 9, JSON.stringify({ daily, three, two, weekly }));
+});
+
+test("no interaction, no coupons: silence and time apart or together never move the rocket", () => {
+  assert.equal(year(() => []).gifts, 0);
+  assert.equal(year(() => [], 364, "visit").gifts, 0);
+  const fuelled = { ...newBond(MONDAY), fuel: 100, pos: 99 };
+  const r = advance(fuelled, MONDAY + 60 * D);
+  assert.equal(r.unlocked, 0, "no coasting on old fuel");
+  assert.equal(r.bond.pos, 99);
+  assert.equal(r.bond.fuel, BOND.FLOOR, "the meter fades");
+});
+
+test("interactions during a visit don't move the rocket", () => {
+  const b = interact({ ...newBond(MONDAY), mode: "visit" }, "voice", MONDAY + H);
+  assert.equal(b.pos, 0);
 });
 
 test("one-sided weeks count: either of you keeps the rocket going", () => {
@@ -45,7 +63,7 @@ test("one-sided weeks count: either of you keeps the rocket going", () => {
 test("hearts alone can't carry the rocket", () => {
   const hearts = year(() => Array.from({ length: 50 }, (_, i) => [8 + i * 0.2, "heart"])).gifts;
   const daily = year(() => both).gifts;
-  assert.ok(hearts < daily / 4, `${hearts} vs ${daily}`);
+  assert.ok(hearts > 0 && hearts < daily / 4, `${hearts} vs ${daily}`);
 });
 
 test("fuel stays between the floor and 100 and the rocket never goes backwards", () => {
@@ -60,8 +78,8 @@ test("fuel stays between the floor and 100 and the rocket never goes backwards",
 });
 
 test("a rocket that lands mid-week after a gift waits on the pad until Monday", () => {
-  let b = { ...newBond(MONDAY), fuel: 100, pos: 90, lastGiftWeek: weekKey(MONDAY) };
-  b = advance(b, MONDAY + 6 * D).bond;  // Sunday: landed, but this week's gift is taken
+  let b = { ...newBond(MONDAY), fuel: 100, pos: 95, lastGiftWeek: weekKey(MONDAY) };
+  b = advance(interact(b, "voice", MONDAY + 6 * D), MONDAY + 6 * D).bond;  // Sunday: landed, but this week's gift is taken
   assert.equal(b.waiting, true);
   assert.equal(b.gifts, 0);
   const r = advance(b, MONDAY + 7 * D + H);  // Monday 01:00
@@ -75,21 +93,23 @@ test("paused: nothing moves or fades; visit: no fading", () => {
   assert.equal(p.fuel, BOND.START);
   const v = advance({ ...newBond(MONDAY), mode: "visit" }, MONDAY + 3 * D).bond;
   assert.equal(v.fuel, BOND.START);
-  assert.ok(v.pos > 0);
+  assert.equal(v.pos, 0);
 });
 
 test("daily cap: a burst of messages doesn't fill the tank in one day", () => {
-  let b = { ...newBond(MONDAY), fuel: 10 };
+  let b = { ...newBond(MONDAY), fuel: 10, pos: 0 };
   for (let i = 0; i < 30; i++) b = interact(b, "voice", MONDAY + 10 * H + i * 60000);
   assert.equal(b.fuel, 10 + BOND.DAILY_CAP);
+  assert.equal(b.pos, BOND.DAILY_CAP, "the rocket moves by the same capped points");
   b = interact(b, "voice", MONDAY + D + 10 * H);  // next day counts again
   assert.equal(b.fuel, 10 + BOND.DAILY_CAP + BOND.POINTS.voice);
 });
 
-test("ETA respects the weekly limit", () => {
-  const b = { ...newBond(MONDAY), fuel: 100, pos: 99, lastGiftWeek: weekKey(MONDAY) };
-  assert.ok(etaHours(b, MONDAY + D) >= 5 * 24, "can't open before next Monday");
-  assert.equal(etaHours({ ...b, mode: "paused" }, MONDAY), null);
+test("points to go for the phone app", () => {
+  const b = { ...newBond(MONDAY), pos: 62.5 };
+  assert.equal(pointsToGo(b), 38);
+  assert.equal(pointsToGo({ ...b, waiting: true }), 0);
+  assert.equal(pointsToGo({ ...b, mode: "paused" }), null);
 });
 
 test("coupon draws: no repeats in a cycle, rare ones stay rare", () => {
@@ -141,6 +161,8 @@ test("landing unlocks a coupon that reaches his device (even if offline), then h
   await nearlyLanded(relay);
   adv(2 * D);
   await relay.tickBond();
+  assert.equal((await relay.bondStatus()).gifts, 0, "time alone doesn't land it");
+  await relay.bump("text");
   let st = await relay.bondStatus();
   assert.ok(st.gifts >= 1);
   assert.equal(st.coupons[st.coupons.length - 1].title, preview.title, "the previewed coupon is the one he gets");
@@ -170,7 +192,7 @@ test("landing unlocks a coupon that reaches his device (even if offline), then h
 test("on reconnect his device gets the whole wallet", async () => {
   const { relay, inbox, advance: adv, plug } = setup();
   await nearlyLanded(relay);
-  adv(2 * D); await relay.tickBond();
+  await relay.bump("voice");
   await plug("hijo");
   const w = of(inbox.hijo, "coupon").filter((c) => c.state === "wallet");
   assert.ok(w.length >= 1);
@@ -180,7 +202,7 @@ test("Papá's device sees every coupon change and the whole list on reconnect", 
   const { relay, inbox, online, advance: adv, plug } = setup();
   await plug("papa");
   await nearlyLanded(relay);
-  adv(2 * D); await relay.tickBond();
+  await relay.bump("voice");
   const fresh = of(inbox.papa, "coupon").filter((c) => c.state === "new");
   assert.equal(fresh.length, 1, "live push when his gift lands");
   const id = fresh[0].id;

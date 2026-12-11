@@ -1,23 +1,23 @@
 // The shared "rocket" between Montréal and Bogotá.
 //
-// fuel (6..100) is the connection level: messages from either side add fuel
-// (capped per day), and it fades a little every hour, never below FLOOR.
-// Each hour the rocket advances by an amount that depends on fuel. Landing in the
-// other city unlocks a coupon, at most one per week (Monday-Sunday, Bogotá time).
+// The rocket only moves when you two use the devices: every voice note, listen,
+// text or heart pushes it forward by its points (capped per day). Time alone,
+// silence, visits and pauses never move it. Landing in the other city unlocks a
+// coupon, at most one per week (Monday-Sunday, Bogotá time); a rocket that lands
+// when this week's coupon is already taken waits on the pad until Monday.
+// fuel (0..100) is only the "how much you've talked lately" meter on screen: it
+// rises with the same points and fades over time, but doesn't drive the rocket.
 // The rocket never goes backwards and unlocked coupons are never lost.
 // Pure functions only: the relay, the tests and the simulator all use this file.
 
 export const BOND = {
-  FLOOR: 6,
+  FLOOR: 0,
   START: 50,
   MAX: 100,
-  GRACE_H: 0,             // fuel fades continuously; messages refill it
-  DECAY_PER_H: 9 / 24,    // ~9 fuel per day
-  TRIP: 100,              // distance of one trip
-  FULL_SPEED_DAYS: 5,     // at fuel 100 a trip takes 5 days
-  SPEED_CURVE: 1.0,       // speed proportional to fuel
-  DAILY_CAP: 20,          // most fuel that can be added in one day
-  HEART_DAILY_CAP: 4,     // hearts alone can't carry the rocket
+  DECAY_PER_H: 9 / 24,    // the fuel meter fades ~9 per day
+  TRIP: 100,              // points for one trip: ~5 days of talking at the daily cap
+  DAILY_CAP: 20,          // most points that count in one day
+  HEART_DAILY_CAP: 2,     // one heart a day counts: hearts alone can't carry the rocket
   POINTS: { voice: 10, listen: 5, heart: 2, text: 4 },
   TZ_OFFSET_MIN: -300,    // Bogotá
 };
@@ -46,51 +46,36 @@ export function weekKey(ms) {
   return new Date(d.getTime() - back * 86400_000).toISOString().slice(0, 10);
 }
 
-export function speedPerHour(fuel) {
-  return (BOND.TRIP / (BOND.FULL_SPEED_DAYS * 24)) * Math.pow(fuel / 100, BOND.SPEED_CURVE);
-}
-
-// Advances the bond to `nowMs`. Returns { bond, unlocked } where `unlocked` is how
-// many trips completed (0 or 1 per week). Mutates nothing: returns a new object.
+// Brings the bond up to `nowMs`: fades the fuel meter and unlocks a coupon if the
+// rocket has landed (or is waiting on the pad and a new week started). Returns
+// { bond, unlocked } with unlocked 0 or 1. Mutates nothing: returns a new object.
 export function advance(prev, nowMs) {
   const b = { ...prev };
   let unlocked = 0;
-  if (!b.enabled || nowMs <= b.at) return { bond: b, unlocked };
-
-  // A rocket waiting on the pad takes off as soon as a new week starts.
-  const tryUnlock = (t) => {
-    const wk = weekKey(t);
-    if (b.lastGiftWeek === wk) { b.waiting = true; b.pos = BOND.TRIP; return; }
-    b.lastGiftWeek = wk;
-    b.waiting = false;
-    b.pos = 0;
-    b.trips += 1;
-    b.gifts += 1;
-    unlocked += 1;
-  };
-
-  let t = b.at;
-  while (t < nowMs) {
-    const step = Math.min(HOUR, nowMs - t);
-    const h = step / HOUR;
-    t += step;
-    if (b.mode === "paused") continue;
-    // fade (not during visits: you're together)
-    if (b.mode !== "visit" && t - b.lastInteraction > BOND.GRACE_H * HOUR) {
-      b.fuel = Math.max(BOND.FLOOR, b.fuel - BOND.DECAY_PER_H * h);
+  if (!b.enabled) return { bond: b, unlocked };
+  const hours = Math.max(0, nowMs - b.at) / HOUR;
+  if (b.mode === "normal") b.fuel = Math.max(BOND.FLOOR, b.fuel - BOND.DECAY_PER_H * hours);
+  b.at = Math.max(b.at, nowMs);
+  if (b.mode !== "paused" && (b.waiting || b.pos >= BOND.TRIP)) {
+    const wk = weekKey(nowMs);
+    if (b.lastGiftWeek === wk) {
+      b.waiting = true;
+      b.pos = BOND.TRIP;
+    } else {
+      b.lastGiftWeek = wk;
+      b.waiting = false;
+      b.pos = 0;
+      b.trips += 1;
+      b.gifts += 1;
+      unlocked = 1;
     }
-    if (b.waiting) {
-      tryUnlock(t);
-      continue;
-    }
-    b.pos += speedPerHour(b.fuel) * h;
-    if (b.pos >= BOND.TRIP) tryUnlock(t);
   }
-  b.at = nowMs;
   return { bond: b, unlocked };
 }
 
-// Adds fuel for one interaction, respecting the daily cap. Call after advance().
+// Counts one interaction, respecting the daily caps: the same points fill the fuel
+// meter and push the rocket (not during visits or pauses, and not past the landing).
+// Call advance() before (to fade) and after (to unlock if it landed).
 export function interact(prev, kind, nowMs) {
   const b = { ...prev };
   if (!b.enabled) return b;
@@ -101,26 +86,18 @@ export function interact(prev, kind, nowMs) {
     want = Math.max(0, Math.min(want, BOND.HEART_DAILY_CAP - (b.dayHearts || 0)));
     b.dayHearts = (b.dayHearts || 0) + want;
   }
-  const add = Math.max(0, Math.min(want, BOND.DAILY_CAP - b.dayAdded, BOND.MAX - b.fuel));
-  b.fuel += add;
+  const add = Math.max(0, Math.min(want, BOND.DAILY_CAP - b.dayAdded));
   b.dayAdded += add;
+  b.fuel = Math.min(BOND.MAX, b.fuel + add);
+  if (b.mode === "normal" && !b.waiting) b.pos = Math.min(BOND.TRIP, b.pos + add);
   b.lastInteraction = nowMs;
   return b;
 }
 
-// Rough estimate (hours) until the next gift, for the phone app.
-export function etaHours(b, nowMs) {
+// Points still needed for the next coupon, for the phone app (null when paused or off).
+export function pointsToGo(b) {
   if (!b.enabled || b.mode === "paused") return null;
-  const thisWeek = b.lastGiftWeek === weekKey(nowMs);
-  const remaining = b.waiting ? 0 : BOND.TRIP - b.pos;
-  let h = remaining / speedPerHour(Math.max(b.fuel, BOND.FLOOR));
-  if (thisWeek || b.waiting) {
-    // Can't open before next Monday 00:00 Bogotá.
-    const d = local(nowMs);
-    const toMonday = ((8 - d.getUTCDay()) % 7 || 7) * 24 - d.getUTCHours() - d.getUTCMinutes() / 60;
-    h = Math.max(h, toMonday);
-  }
-  return Math.round(h);
+  return b.waiting ? 0 : Math.max(0, Math.ceil(BOND.TRIP - b.pos));
 }
 
 // Flat snapshot for the devices.

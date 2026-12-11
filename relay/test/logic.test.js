@@ -450,7 +450,7 @@ test("usage: counted per UTC day; questions stop before the free allowance", asy
 test("handover reset restarts the rocket and clears queues, but never takes coupons", async () => {
   const { relay, inbox, plug, advance } = setup();
   await relay.phoneSend({ kind: "heart", lvl: 1 });           // queued for an offline hijo
-  await relay.store.put("bond", { ...(await relay.loadBond()), pos: 438, fuel: 94, trips: 1 });
+  await relay.store.put("bond", { ...(await relay.loadBond()), pos: 43.8, fuel: 94, trips: 1 });
   await plug("papa");
   inbox.papa.length = 0;
   const r = await relay.resetForHandover();

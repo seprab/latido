@@ -5,7 +5,7 @@
 // store:     { get(key), put(key, value), delete(key), list(prefix) -> [[key, value], ...] }
 // transport: { send(role, text) -> boolean, isOnline(role) -> boolean }
 
-import { advance, bondFrame, DEFAULT_POOL, drawCoupon, etaHours, interact, newBond, TAGS, TIERS } from "./bond.js";
+import { advance, bondFrame, DEFAULT_POOL, drawCoupon, interact, pointsToGo, newBond, TAGS, TIERS } from "./bond.js";
 
 export const PROTOCOL_VERSION = 1;
 export const ROLES = ["papa", "hijo"];
@@ -657,7 +657,7 @@ export class RelayCore {
     const s = out.settings;
     out.ai_questions_today = (await this.store.get(`ai:count:${this.localClock(s).day}`)) || 0;
     const b = await this.syncBond();
-    out.bond = { ...bondFrame(b), enabled: b.enabled, eta_hours: etaHours(b, this.now()) };
+    out.bond = { ...bondFrame(b), enabled: b.enabled, points_to_go: pointsToGo(b) };
     return out;
   }
 
@@ -798,14 +798,16 @@ export class RelayCore {
     return bond;
   }
 
+  // An interaction pushes the rocket; syncBond then unlocks the coupon if it landed.
   async bump(kind) {
-    const b = interact(await this.syncBond(), kind, this.now());
-    await this.store.put("bond", b);
+    await this.store.put("bond", interact(await this.syncBond(), kind, this.now()));
+    const b = await this.syncBond();
     await this.broadcastBond(b);
     return b;
   }
 
-  // Hourly from the Durable Object alarm, so the rocket lands even on quiet days.
+  // Hourly from the Durable Object alarm: fades the fuel meter, and opens the
+  // coupon of a rocket waiting on the pad once the new week starts.
   async tickBond() {
     const b = await this.syncBond();
     await this.broadcastBond(b);
@@ -975,7 +977,7 @@ export class RelayCore {
     const next = await this.nextCoupon(pool);
     const coupons = Object.values(await this.coupons()).sort((a, b2) => b2.unlocked_at - a.unlocked_at);
     return {
-      ...bondFrame(b), enabled: b.enabled, eta_hours: etaHours(b, this.now()),
+      ...bondFrame(b), enabled: b.enabled, points_to_go: pointsToGo(b),
       next: next ? { id: next.id, title: next.title, tag: next.tag, tier: next.tier } : null,
       pending: coupons.filter((c) => c.state === "pending"),
       coupons,

@@ -128,7 +128,7 @@ select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(
       <button class="btn ghost" type="button" data-mode="visit">Visita</button>
       <button class="btn ghost" type="button" data-mode="paused">Pausa</button>
     </div>
-    <p class="hint" style="margin-top:10px">Visita: estás con él, el combustible no baja. Pausa: no puede usar el dispositivo, todo se congela.</p>
+    <p class="hint" style="margin-top:10px">Visita: estás con él, el cohete y el combustible se quedan quietos. Pausa: no puede usar el dispositivo, todo se congela. El cohete solo avanza cuando se escriben o hablan.</p>
     <div class="toggle"><span>Cohete y regalos activos</span><input type="checkbox" id="bondOn"></div>
   </div>
   <div class="card" id="reqCard">
@@ -341,8 +341,8 @@ async function loadBond() {
   const s = await (await api("/bond")).json();
   $("#fuelBar").style.width = `${s.fuel}%`;
   $("#tripBar").style.width = `${s.pos / 10}%`;
-  const eta = s.eta_hours == null ? "en pausa" : s.eta_hours < 24 ? `en unas ${s.eta_hours} horas` : `en unos ${Math.round(s.eta_hours / 24)} días`;
-  $("#bondInfo").textContent = s.waiting ? "Ya llegó: abre el lunes." : `Próximo regalo ${eta}. Lleva ${s.gifts} en total.`;
+  const left = s.points_to_go == null ? "Cohete en pausa." : `Faltan ${s.points_to_go} puntos para el próximo regalo (unas ${Math.ceil(s.points_to_go / 15)} notas de voz escuchadas).`;
+  $("#bondInfo").textContent = s.waiting ? `Ya llegó: abre el lunes. Lleva ${s.gifts} en total.` : `${left} Lleva ${s.gifts} en total.`;
   document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
   $("#bondOn").checked = s.enabled;
   $("#nextGift").textContent = s.next ? `${s.next.title} (${WHO[s.next.tag]}, ${TIER[s.next.tier]})` : "La bolsa está vacía.";
