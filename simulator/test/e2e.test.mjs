@@ -128,6 +128,8 @@ ok(apps.hijo.coupon(cid).state === "wallet" && apps.hijo.vm.toast.startsWith("Ah
 apps.hijo.onTouch("Down", 160, L.useY0 + 5, now); apps.hijo.onTouch("Up", 160, L.useY0 + 5, now); await pump();
 await relay.decide(cid, true); await pump();
 ok(apps.hijo.coupon(cid).state === "used" && apps.hijo.vm.toast === "¡Vale canjeado!", "accepted coupon is marked used");
+await relay.removeCoupon(cid); await pump();
+ok(!apps.hijo.coupon(cid) && !apps.papa.coupon(cid), "Papá takes it back: gone from both devices");
 
 // ---- render every screen
 const r = new PixelRenderer(fakeCanvas());

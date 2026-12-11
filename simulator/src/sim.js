@@ -194,6 +194,16 @@ class App {
     this.go("Gift", now);
     this.emit("Chime", "LevelUp");
   }
+  removeCoupon(id, now) {
+    const had = this.coupons.some((c) => c.id === id);
+    this.coupons = this.coupons.filter((c) => c.id !== id);
+    this.reveal = this.reveal.filter((r) => r !== id);
+    this.outbox = this.outbox.filter((o) => o.isAck || o.id !== id);
+    const v = this.vm;
+    if ((v.screen === "Gift" && v.giftId === id) || (v.screen === "CouponView" && v.couponId === id)) { v.walletPage = 0; this.go("Wallet", now); }
+    if (v.screen === "Wallet" && v.walletPage >= this.walletPages()) v.walletPage = this.walletPages() - 1;
+    if (had) this.emit("Persist");
+  }
   redeem(id, now) {
     if (this.cfg.role === "papa") return;  // only his device asks; Papá answers in the phone app
     const c = this.coupon(id);
@@ -214,6 +224,7 @@ class App {
     }
   }
   handleCoupon(f, now) {
+    if (f.state === "removed") return this.removeCoupon(f.id, now);
     let c = this.coupon(f.id);
     const fresh = !c, before = fresh ? "wallet" : c.state;
     if (fresh) { c = { id: f.id }; this.coupons.unshift(c); }
