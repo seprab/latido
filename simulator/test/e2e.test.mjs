@@ -117,10 +117,12 @@ ok(apps.hijo.vm.screen === "Gift" || apps.hijo.reveal.length === 1, "a landing o
 const cid = apps.hijo.vm.giftId || apps.hijo.reveal[0];
 ok(!!apps.hijo.coupon(cid), "coupon is in his wallet");
 ok(apps.papa.vm.toast.includes("Nuevo regalo"), "your device celebrates his gift");
+ok(apps.papa.coupon(cid)?.state === "wallet" && apps.papa.reveal.length === 0, "the coupon shows up in Papá's PREMIOS, no gift box");
 apps.hijo.onButton("B", now); apps.hijo.onButton("B", now);
 apps.hijo.vm.couponId = cid; apps.hijo.go("CouponView", now);
 apps.hijo.onTouch("Down", 160, L.useY0 + 5, now); apps.hijo.onTouch("Up", 160, L.useY0 + 5, now); await pump();
 ok((await relay.bondStatus()).pending.length === 1, "redeem request reaches the relay");
+ok(apps.papa.coupon(cid).state === "pending" && apps.papa.vm.toast.includes("quiere usar"), "Papá's device hears the request");
 await relay.decide(cid, false, "En mi próxima visita"); await pump();
 ok(apps.hijo.coupon(cid).state === "wallet" && apps.hijo.vm.toast.startsWith("Ahora no"), "'not now' puts it back in his wallet");
 apps.hijo.onTouch("Down", 160, L.useY0 + 5, now); apps.hijo.onTouch("Up", 160, L.useY0 + 5, now); await pump();

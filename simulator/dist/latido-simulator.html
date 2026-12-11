@@ -826,6 +826,45 @@ function parseGuard(result) {
   throw new Error("unrecognized guard output");
 }
 
+// Speech for a long answer is made a few sentences at a time, all at once, then joined:
+// the wait becomes that of the longest piece instead of the whole answer (8.4 s -> ~3 s
+// for a 300-character answer). Pieces are whole sentences, at least minLen characters
+// (short ones merge with the next), and at most maxParts of them.
+function splitForSpeech(text, { minLen = 60, maxParts = 4 } = {}) {
+  const t = String(text || "").trim();
+  if (!t) return [];
+  const sentences = t.match(/[^.!?…]+(?:[.!?…]+["'”»)]*|$)/g).map((x) => x.trim()).filter(Boolean);
+  const parts = [];
+  for (const sn of sentences) {
+    if (parts.length && parts[parts.length - 1].length < minLen) parts[parts.length - 1] += " " + sn;
+    else parts.push(sn);
+  }
+  if (parts.length > 1 && parts[parts.length - 1].length < minLen / 2) parts[parts.length - 2] += " " + parts.pop();
+  while (parts.length > maxParts) {  // merge the shortest neighbouring pair
+    let best = 0;
+    for (let i = 1; i < parts.length - 1; i++) if (parts[i].length + parts[i + 1].length < parts[best].length + parts[best + 1].length) best = i;
+    parts.splice(best, 2, parts[best] + " " + parts[best + 1]);
+  }
+  return parts;
+}
+
+// Joins the spoken pieces back into one clip: each piece's leading and trailing
+// silence is trimmed to a short pad, and pieces are separated by a sentence-sized gap.
+function joinSpeech(pcms, rate = 16000, { gapMs = 180, padMs = 40, threshold = 300 } = {}) {
+  if (pcms.length === 1) return pcms[0];
+  const pad = Math.round((rate * padMs) / 1000), gap = Math.round((rate * gapMs) / 1000);
+  const trimmed = pcms.map((pcm) => {
+    let a = 0, b = pcm.length;
+    while (a < b && Math.abs(pcm[a]) < threshold) a++;
+    while (b > a && Math.abs(pcm[b - 1]) < threshold) b--;
+    return pcm.subarray(Math.max(0, a - pad), Math.min(pcm.length, b + pad));
+  });
+  const out = new Int16Array(trimmed.reduce((n, x) => n + x.length, 0) + gap * (trimmed.length - 1));
+  let o = 0;
+  trimmed.forEach((x, i) => { if (i) o += gap; out.set(x, o); o += x.length; });
+  return out;
+}
+
 // Makes model output safe to speak: no markdown, no emoji, bounded length.
 function cleanForSpeech(text, max = 600) {
   let t = String(text || "")
@@ -960,10 +999,9 @@ class RelayCore {
 
     const bond = await this.syncBond();
     this.transport.send(role, JSON.stringify(bondFrame(bond)));
-    if (role === "hijo") {
-      for (const c of Object.values(await this.coupons())) {
-        if (c.state !== "used") this.transport.send(role, JSON.stringify(this.couponFrame(c, c.state)));
-      }
+    // His device keeps used coupons itself; Papá's gets the whole history (read-only).
+    for (const c of Object.values(await this.coupons())) {
+      if (role === "papa" || c.state !== "used") this.transport.send(role, JSON.stringify(this.couponFrame(c, c.state)));
     }
 
     const queued = (await this.store.list(`q:${role}:`)).sort((a, b) => a[1].seq - b[1].seq);
@@ -1406,6 +1444,13 @@ class RelayCore {
     return f;
   }
 
+  // Coupon changes are queued for his device; Papá's device shows them read-only and
+  // gets the whole list again on every connect, so a live push is enough there.
+  async sendCoupon(c, state, key) {
+    await this.enqueue("hijo", key, this.couponFrame(c, state));
+    this.transport.send("papa", JSON.stringify(this.couponFrame(c, state)));
+  }
+
   // The next coupon is chosen ahead of time so Papá can see it and plan.
   async nextCoupon(pool) {
     let next = await this.store.get("next");
@@ -1454,7 +1499,7 @@ class RelayCore {
     const all = await this.coupons();
     all[c.id] = c;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${c.id}.new`, this.couponFrame(c, "new"));
+    await this.sendCoupon(c, "new", `coupon.${c.id}.new`);
     await this.nextCoupon(await this.pool());  // pre-pick the following one
     this.log(`coupon unlocked: ${c.title}`);
     return c;
@@ -1470,7 +1515,7 @@ class RelayCore {
     c.requested_at = this.nowSec();
     delete c.note;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${id}.pending`, this.couponFrame(c, "pending"));
+    await this.sendCoupon(c, "pending", `coupon.${id}.pending`);
     return { ok: true };
   }
 
@@ -1486,7 +1531,7 @@ class RelayCore {
     c.decided_at = this.nowSec();
     if (note) c.note = note; else delete c.note;
     await this.store.put("coupons", all);
-    await this.enqueue("hijo", `coupon.${id}.${c.state}.${c.decided_at}`, this.couponFrame(c, c.state));
+    await this.sendCoupon(c, c.state, `coupon.${id}.${c.state}.${c.decided_at}`);
     return { ok: true, coupon: c };
   }
 
@@ -1760,6 +1805,7 @@ class App {
     this.emit("Chime", "LevelUp");
   }
   redeem(id, now) {
+    if (this.cfg.role === "papa") return;  // only his device asks; Papá answers in the phone app
     const c = this.coupon(id);
     if (!c || c.state !== "wallet") return;
     c.state = "pending"; c.note = "";
@@ -1784,6 +1830,13 @@ class App {
     Object.assign(c, { title: f.title, tag: f.tag, tier: f.tier, note: f.note || "", state: f.state === "new" ? "wallet" : f.state });
     if (f.state !== "wallet") this.outbox = this.outbox.filter((o) => o.isAck || o.id !== f.id);
     this.emit("Persist");
+    if (this.cfg.role === "papa") {  // read-only copy of his wallet; the bond frame celebrates new ones
+      if (before !== "pending" && c.state === "pending") {
+        this.toast(`${this.cfg.peerName} quiere usar un vale`, now);
+        if (!this.vm.quiet) this.emit("Chime", "LevelUp");
+      }
+      return;
+    }
     if (f.state === "new" && fresh) {
       this.reveal.push(f.id);
       this.vm.giftMs = now;
@@ -2770,13 +2823,17 @@ class PixelRenderer {
   couponView(app) {
     const v = app.vm, c = app.coupon(v.couponId);
     if (!c) return;
-    if (c.state === "pending" && Math.floor(v.nowMs / 500) % 2) this.text(`ESPERANDO A ${app.cfg.peerName.toUpperCase()}...`, 80, 98, "4", 1, "center");
-    if (c.state === "used") this.text("¡YA LO USASTE!", 80, 98, "a", 1, "center");
+    const papa = app.cfg.role === "papa";
+    if (c.state === "pending") {
+      if (papa) this.text("QUIERE USARLO: RESPONDE EN LA APP", 80, 98, "4", 1, "center");
+      else if (Math.floor(v.nowMs / 500) % 2) this.text(`ESPERANDO A ${app.cfg.peerName.toUpperCase()}...`, 80, 98, "4", 1, "center");
+    } else if (c.state === "used") this.text(papa ? "YA LO USÓ" : "¡YA LO USASTE!", 80, 98, "a", 1, "center");
+    else if (papa) this.text("LO TIENE GUARDADO", 80, 98, "5", 1, "center");
     this.hints("", "VOLVER", "");
     return () => {
       this.couponCard(c, 26);
       const cx = this.ctx;
-      if (c.state === "wallet") {
+      if (c.state === "wallet" && !papa) {
         cx.fillStyle = ART.palette[v.pressedRow === -3 ? "c" : "3"]; cx.beginPath(); cx.roundRect(L.useX0, L.useY0, L.useX1 - L.useX0, L.useY1 - L.useY0, 10); cx.fill();
         this.hiText("USAR ESTE VALE", 160, (L.useY0 + L.useY1) / 2, 16, ART.palette["7"], "center", 700);
       }

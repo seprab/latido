@@ -195,6 +195,7 @@ class App {
     this.emit("Chime", "LevelUp");
   }
   redeem(id, now) {
+    if (this.cfg.role === "papa") return;  // only his device asks; Papá answers in the phone app
     const c = this.coupon(id);
     if (!c || c.state !== "wallet") return;
     c.state = "pending"; c.note = "";
@@ -219,6 +220,13 @@ class App {
     Object.assign(c, { title: f.title, tag: f.tag, tier: f.tier, note: f.note || "", state: f.state === "new" ? "wallet" : f.state });
     if (f.state !== "wallet") this.outbox = this.outbox.filter((o) => o.isAck || o.id !== f.id);
     this.emit("Persist");
+    if (this.cfg.role === "papa") {  // read-only copy of his wallet; the bond frame celebrates new ones
+      if (before !== "pending" && c.state === "pending") {
+        this.toast(`${this.cfg.peerName} quiere usar un vale`, now);
+        if (!this.vm.quiet) this.emit("Chime", "LevelUp");
+      }
+      return;
+    }
     if (f.state === "new" && fresh) {
       this.reveal.push(f.id);
       this.vm.giftMs = now;
@@ -1205,13 +1213,17 @@ class PixelRenderer {
   couponView(app) {
     const v = app.vm, c = app.coupon(v.couponId);
     if (!c) return;
-    if (c.state === "pending" && Math.floor(v.nowMs / 500) % 2) this.text(`ESPERANDO A ${app.cfg.peerName.toUpperCase()}...`, 80, 98, "4", 1, "center");
-    if (c.state === "used") this.text("¡YA LO USASTE!", 80, 98, "a", 1, "center");
+    const papa = app.cfg.role === "papa";
+    if (c.state === "pending") {
+      if (papa) this.text("QUIERE USARLO: RESPONDE EN LA APP", 80, 98, "4", 1, "center");
+      else if (Math.floor(v.nowMs / 500) % 2) this.text(`ESPERANDO A ${app.cfg.peerName.toUpperCase()}...`, 80, 98, "4", 1, "center");
+    } else if (c.state === "used") this.text(papa ? "YA LO USÓ" : "¡YA LO USASTE!", 80, 98, "a", 1, "center");
+    else if (papa) this.text("LO TIENE GUARDADO", 80, 98, "5", 1, "center");
     this.hints("", "VOLVER", "");
     return () => {
       this.couponCard(c, 26);
       const cx = this.ctx;
-      if (c.state === "wallet") {
+      if (c.state === "wallet" && !papa) {
         cx.fillStyle = ART.palette[v.pressedRow === -3 ? "c" : "3"]; cx.beginPath(); cx.roundRect(L.useX0, L.useY0, L.useX1 - L.useX0, L.useY1 - L.useY0, 10); cx.fill();
         this.hiText("USAR ESTE VALE", 160, (L.useY0 + L.useY1) / 2, 16, ART.palette["7"], "center", 700);
       }
