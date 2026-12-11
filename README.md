@@ -100,9 +100,9 @@ curl https://latido.ponderly.co/    # -> "Latido relay is running."
 
 Open `https://latido.ponderly.co/app` on your iPhone, paste `TOKEN_PHONE` once, and use Share → Add to Home Screen. Tabs:
 
-- **Voz:** hold to record, listen, send.
+- **Voz:** hold to record, listen, send; or send a heart.
 - **Llamar:** call his device, or answer when he calls; hold to talk. Keep the page open to hear him ring.
-- **Escribir:** type, preview the spoken version, send it as a voice note.
+- **Buzón:** his voice notes, hearts and texts from the last days (a number on the tab when there are new ones); listening here tells his device you heard it, like your Core2 does.
 - **IA:** kill switch, name, daily limit, hours, and the question log.
 - **Cohete:** rocket status, visit/pause, his coupon requests, next gift, the gift pool.
 - **Wi-Fi:** send a network to his device.
