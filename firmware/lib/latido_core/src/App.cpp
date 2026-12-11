@@ -848,6 +848,13 @@ void App::handleCoupon(const Frame& f, uint32_t now) {
       outbox_.erase(outbox_.begin() + static_cast<long>(i));
   emit(EffectType::Persist);
 
+  if (cfg_.role == Role::Papa) {  // read-only copy of his wallet; the bond frame celebrates new ones
+    if (before != CouponState::Pending && c->state == CouponState::Pending) {
+      toast(cfg_.peerName + " quiere usar un vale", now);
+      if (!vm_.quiet) emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::LevelUp));
+    }
+    return;
+  }
   if (f.couponState == CouponState::New && fresh) {
     reveal_.push_back(f.id);
     vm_.giftMs = now;
@@ -923,6 +930,7 @@ void App::showNextGift(uint32_t now) {
 }
 
 void App::redeem(const std::string& id, uint32_t now) {
+  if (cfg_.role == Role::Papa) return;  // only his device asks; Papá answers in the phone app
   Coupon* c = nullptr;
   for (auto& x : coupons_) if (x.id == id) c = &x;
   if (!c || c->state != CouponState::Wallet) return;

@@ -815,10 +815,14 @@ void Renderer::couponView(const App& app) {
   const ViewModel& v = app.view();
   const Coupon* c = app.coupon(v.couponId);
   if (!c) return;
+  bool papa = app.config().role == Role::Papa;
   if (c->state == CouponState::Pending) {
-    if ((v.nowMs / 500) % 2) text("ESPERANDO A " + upper(app.config().peerName) + "...", 80, 98, '4', 1, 1);
+    if (papa) text("QUIERE USARLO: RESPONDE EN LA APP", 80, 98, '4', 1, 1);
+    else if ((v.nowMs / 500) % 2) text("ESPERANDO A " + upper(app.config().peerName) + "...", 80, 98, '4', 1, 1);
   } else if (c->state == CouponState::Used) {
-    text("\xC2\xA1YA LO USASTE!", 80, 98, 'a', 1, 1);
+    text(papa ? "YA LO US\xC3\x93" : "\xC2\xA1YA LO USASTE!", 80, 98, 'a', 1, 1);
+  } else if (papa) {
+    text("LO TIENE GUARDADO", 80, 98, '5', 1, 1);
   }
   hints("", "VOLVER", "");
 }
@@ -1113,7 +1117,7 @@ void Renderer::overlay(const App& app) {
     const Coupon* c = app.coupon(v.couponId);
     if (c) {
       couponCard(*c, 26);
-      if (c->state == CouponState::Wallet) {
+      if (c->state == CouponState::Wallet && app.config().role != Role::Papa) {
         bool pressed = v.pressedRow == -3;
         canvas_.fillRoundRect(kUseX0, kUseY0, kUseX1 - kUseX0, kUseY1 - kUseY0, 10, col(pressed ? 'c' : '3'));
         hiText("USAR ESTE VALE", 160, (kUseY0 + kUseY1) / 2, kBody, '7', 1);

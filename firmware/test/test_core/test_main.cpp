@@ -1211,6 +1211,36 @@ void test_papa_device_celebrates_his_gift() {
   TEST_ASSERT_TRUE(app.view().toast.find("Mateo") != std::string::npos);
 }
 
+void test_papa_device_lists_his_coupons_read_only() {
+  AppConfig c;
+  c.role = Role::Papa;
+  c.peerName = "Mateo";
+  App app(c, 38);
+  app.onFrame("{\"v\":1,\"t\":\"cfg\",\"ai\":false,\"bond\":true}", 1);
+  app.onFrame(couponFrame("p1", "new"), 10);
+  app.onFrame(couponFrame("p2", "used"), 11);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);  // no gift box takeover on Papá's side
+  TEST_ASSERT_EQUAL_INT(0, static_cast<int>(app.giftsToReveal()));
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(app.wallet().size()));
+
+  app.onButton(Btn::B, 20);  // PREMIOS
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);
+  app.onTouch(Touch::Down, 100, kListTop + 5, 30);
+  app.onTouch(Touch::Up, 100, kListTop + 5, 40);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::CouponView);
+  drain(app);
+  app.onTouch(Touch::Down, 160, kUseY0 + 5, 50);
+  app.onTouch(Touch::Up, 160, kUseY0 + 5, 60);
+  TEST_ASSERT_TRUE(sentFrames(drain(app)).empty());  // Papá's device never redeems
+  TEST_ASSERT_TRUE(app.coupon("p1")->state == CouponState::Wallet);
+  TEST_ASSERT_EQUAL_INT(0, static_cast<int>(app.outboxSize()));
+
+  app.onFrame(couponFrame("p1", "pending"), 70);
+  TEST_ASSERT_TRUE(app.view().toast.find("Mateo quiere usar") == 0);
+  app.onFrame(couponFrame("p1", "used"), 80);
+  TEST_ASSERT_TRUE(app.coupon("p1")->state == CouponState::Used);
+}
+
 void test_rocket_switched_off_hides_and_ignores_the_strip() {
   App app = makeApp(37);
   app.onFrame("{\"v\":1,\"t\":\"cfg\",\"ai\":true,\"bond\":false}", 1);
@@ -1611,6 +1641,7 @@ int main(int, char**) {
   RUN_TEST(test_rocket_opens_wallet_and_coupon_redeems);
   RUN_TEST(test_used_coupons_sort_last_and_persist);
   RUN_TEST(test_papa_device_celebrates_his_gift);
+  RUN_TEST(test_papa_device_lists_his_coupons_read_only);
   RUN_TEST(test_rocket_switched_off_hides_and_ignores_the_strip);
   RUN_TEST(test_call_flow_push_to_talk);
   RUN_TEST(test_incoming_call_rings_and_answers);
