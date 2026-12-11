@@ -782,7 +782,9 @@ const NEURONS = {
   chatWorkers: 20,       // llama 3.3 70b, when no Claude key is set
   askReserve: 1400,      // worst case for one question (a long answer), checked before starting
 };
-const BLOB_TTL_S = 48 * 3600;  // voice files are deleted 48 h after the other side received them
+const BLOB_TTL_S = 48 * 3600;
+const PHONE_INBOX_CAP = 40;
+const PHONE_INBOX_MAX_S = 30 * 86400;  // the R2 lifecycle rule deletes voice/ after 30 days anyway  // voice files are deleted 48 h after the other side received them
 
 // Llama Guard on Workers AI may answer with an object or a plain "safe"/"unsafe" string.
 // Workers AI text models have answered in two shapes over time:
@@ -1013,6 +1015,7 @@ class RelayCore {
     if (err) return { error: err };
     const r = await this.enqueue(f.to, f.id, f);
     if (!r.duplicate) await this.bump(f.kind);
+    if (!r.duplicate && fromRole === "hijo") await this.logForPhone(f);
     if (this.transport.isOnline(fromRole)) {
       this.transport.send(fromRole, JSON.stringify({ v: 1, t: "ack", id: f.id, state: "relayed", from: "relay", to: fromRole }));
     }
@@ -1050,10 +1053,7 @@ class RelayCore {
       await this.store.delete(qkey);
       // Received: its voice file is deleted 48 h from now.
       if (queued && queued.frame && queued.frame.blob) await this.store.put(`expire:${queued.frame.blob}`, this.nowSec() + BLOB_TTL_S);
-      if (f.state === "seen" && !(await this.store.get(`seenack:${f.id}`))) {
-        await this.store.put(`seenack:${f.id}`, 1);
-        await this.bump("listen");
-      }
+      if (f.state === "seen") return this.markSeen(role, f.id);
       const ack = { v: 1, t: "ack", id: f.id, state: f.state, from: role, to: peerOf(role) };
       await this.enqueue(peerOf(role), `ack.${f.id}.${f.state}`, ack);
       return { ok: true };
@@ -1065,6 +1065,55 @@ class RelayCore {
     if (f.t === "redeem") return this.redeem(role, f.id);
     if (f.t === "call") return this.receiveCall(role, f);
     return { error: "unexpected frame" };
+  }
+
+  // `role` heard message `id`: the sender's device gets "seen", and the first listen
+  // (from a device or Papá's phone, whichever is first) fuels the rocket.
+  async markSeen(role, id) {
+    if (!(await this.store.get(`seenack:${id}`))) {
+      await this.store.put(`seenack:${id}`, 1);
+      await this.bump("listen");
+    }
+    const box = await this.store.get("pinbox");
+    if (role === "papa" && box) {
+      const e = box.find((x) => x.id === id);
+      if (e && !e.heard) { e.heard = true; await this.store.put("pinbox", box); }
+    }
+    const ack = { v: 1, t: "ack", id, state: "seen", from: role, to: peerOf(role) };
+    await this.enqueue(peerOf(role), `ack.${id}.seen`, ack);
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- Papá's phone Buzón
+  // His messages, newest first, so Papá can also listen from the phone app. Voice
+  // entries go when their audio is deleted (48 h after Papá's device received it);
+  // hearts and texts after 48 h.
+  async logForPhone(f) {
+    const box = (await this.store.get("pinbox")) || [];
+    const e = { id: f.id, kind: f.kind, ts: f.ts, heard: false };
+    if (f.kind === "voice") Object.assign(e, { blob: f.blob, ms: f.ms });
+    if (f.kind === "text") e.txt = f.txt;
+    if (f.kind === "heart") e.lvl = f.lvl;
+    box.unshift(e);
+    await this.store.put("pinbox", box.slice(0, PHONE_INBOX_CAP));
+  }
+
+  async phoneInbox() {
+    return (await this.store.get("pinbox")) || [];
+  }
+
+  async phoneSeen(id) {
+    const box = await this.phoneInbox();
+    if (!box.some((e) => e.id === id)) return { error: "unknown message" };
+    return this.markSeen("papa", id);
+  }
+
+  async prunePhoneInbox(deletedBlobs) {
+    const box = await this.store.get("pinbox");
+    if (!box) return;
+    const gone = new Set(deletedBlobs), now = this.nowSec();
+    const keep = box.filter((e) => (e.blob ? !gone.has(e.blob) && now - e.ts < PHONE_INBOX_MAX_S : now - e.ts < BLOB_TTL_S));
+    if (keep.length !== box.length) await this.store.put("pinbox", keep);
   }
 
   // Called by the Worker after it stored an uploaded voice note in R2 under `id`.
@@ -1218,6 +1267,7 @@ class RelayCore {
     for (const [key, at] of await this.store.list("expire:")) {
       if (at <= now) { due.push(key.slice(7)); await this.store.delete(key); }
     }
+    await this.prunePhoneInbox(due);
     return due;
   }
 
