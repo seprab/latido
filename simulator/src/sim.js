@@ -103,7 +103,7 @@ const ACK_STATE = { relayed: S.Relayed, delivered: S.Delivered, seen: S.Seen };
 
 class App {
   constructor(cfg, seed) {
-    this.cfg = { quietStartMin: 20 * 60 + 30, quietEndMin: 6 * 60 + 30, incomingTimeoutMs: 60000, retryMs: 10000, dimAfterMs: 30000, sleepAfterMs: 90000, inboxCap: 16, outboxCap: 10, brightNormal: 160, brightDim: 24, fw: "0.2.0-sim", ...cfg };
+    this.cfg = { quietStartMin: 20 * 60 + 30, quietEndMin: 6 * 60 + 30, incomingTimeoutMs: 60000, retryMs: 10000, dimAfterMs: 30000, sleepAfterMs: 90000, inboxCap: 16, outboxCap: 10, brightNormal: 160, brightDim: 24, fw: "0.9.1-sim", ...cfg };
     this.rng = new Rng(seed);
     this.kb = new Keyboard();
     this.vm = {
