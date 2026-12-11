@@ -1105,7 +1105,8 @@ static std::string couponFrame(const char* id, const char* state, const char* no
   f.tier = 1;
   f.couponState = std::string(state) == "new" ? CouponState::New
                 : std::string(state) == "pending" ? CouponState::Pending
-                : std::string(state) == "used" ? CouponState::Used : CouponState::Wallet;
+                : std::string(state) == "used" ? CouponState::Used
+                : std::string(state) == "removed" ? CouponState::Removed : CouponState::Wallet;
   if (note) f.note = note;
   return encodeFrame(f);
 }
@@ -1239,6 +1240,42 @@ void test_papa_device_lists_his_coupons_read_only() {
   TEST_ASSERT_TRUE(app.view().toast.find("Mateo quiere usar") == 0);
   app.onFrame(couponFrame("p1", "used"), 80);
   TEST_ASSERT_TRUE(app.coupon("p1")->state == CouponState::Used);
+}
+
+void test_removed_coupon_leaves_wallet_gift_box_and_outbox() {
+  App app = makeApp(39);
+  app.tick(0, 22 * 60, -1);                 // bedtime: gifts wait unopened
+  app.onFrame(couponFrame("r1", "new"), 1);
+  app.onFrame(couponFrame("r2", "new"), 2);
+  app.onFrame(couponFrame("r3", "wallet"), 3);
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(app.giftsToReveal()));
+  app.onFrame(couponFrame("r1", "removed"), 4);
+  TEST_ASSERT_NULL(app.coupon("r1"));
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(app.giftsToReveal()));
+  app.onFrame(couponFrame("r1", "removed"), 5);  // repeated: harmless
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(app.wallet().size()));
+
+  app.tick(10, 12 * 60, -1);
+  app.onTouch(Touch::Down, 160, kStripY0 + 5, 15);  // opens the waiting gift r2
+  app.onTouch(Touch::Up, 160, kStripY0 + 5, 20);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Gift);
+  app.onFrame(couponFrame("r2", "removed"), 30);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);  // the box it was showing is gone
+
+  app.onTouch(Touch::Down, 100, kListTop + 5, 40);       // r3: ask to use it
+  app.onTouch(Touch::Up, 100, kListTop + 5, 50);
+  app.onTouch(Touch::Down, 160, kUseY0 + 5, 60);
+  app.onTouch(Touch::Up, 160, kUseY0 + 5, 70);
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(app.outboxSize()));
+  drain(app);
+  app.onFrame(couponFrame("r3", "removed"), 80);
+  TEST_ASSERT_EQUAL_INT(0, static_cast<int>(app.outboxSize()));  // stop retrying it
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Wallet);
+  TEST_ASSERT_TRUE(app.wallet().empty());
+  TEST_ASSERT_TRUE(has(drain(app), EffectType::Persist));
+  App restored = makeApp(40);
+  TEST_ASSERT_TRUE(restored.loadInbox(app.serializeInbox()));
+  TEST_ASSERT_TRUE(restored.wallet().empty());
 }
 
 void test_rocket_switched_off_hides_and_ignores_the_strip() {
@@ -1642,6 +1679,7 @@ int main(int, char**) {
   RUN_TEST(test_used_coupons_sort_last_and_persist);
   RUN_TEST(test_papa_device_celebrates_his_gift);
   RUN_TEST(test_papa_device_lists_his_coupons_read_only);
+  RUN_TEST(test_removed_coupon_leaves_wallet_gift_box_and_outbox);
   RUN_TEST(test_rocket_switched_off_hides_and_ignores_the_strip);
   RUN_TEST(test_call_flow_push_to_talk);
   RUN_TEST(test_incoming_call_rings_and_answers);

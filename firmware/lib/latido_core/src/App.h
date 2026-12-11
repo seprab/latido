@@ -368,6 +368,7 @@ class App {
   std::vector<InboxItem> inbox_;
   std::vector<Coupon> coupons_;    // newest first
   std::deque<std::string> reveal_; // unlocked coupons not shown yet
+  void removeCoupon(const std::string& id, uint32_t now);
   std::vector<OutItem> outbox_;
   std::deque<Effect> fx_;
   uint32_t lastActivityMs_ = 0;

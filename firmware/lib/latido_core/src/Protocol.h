@@ -17,7 +17,7 @@ enum class FrameType : uint8_t { Msg, Ack, Presence, Hello, Cfg, Wifi, Bond, Cou
 enum class Kind : uint8_t { Heart, Text, Voice };
 enum class AckState : uint8_t { Relayed, Delivered, Seen };
 enum class BondMode : uint8_t { Normal, Visit, Paused };
-enum class CouponState : uint8_t { New, Wallet, Pending, Used };
+enum class CouponState : uint8_t { New, Wallet, Pending, Used, Removed };  // Removed: Papá took it back
 enum class CallAction : uint8_t { Ring, Accept, Decline, End, Talk, Listen, FloorOk, FloorBusy, Taken, Offline, Busy };
 const char* callActionName(CallAction a);
 

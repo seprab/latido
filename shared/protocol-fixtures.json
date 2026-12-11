@@ -90,6 +90,10 @@
       "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Comida china con la abuela\",\"tag\":\"abuela\",\"tier\":\"special\",\"state\":\"wallet\",\"note\":\"En mi próxima visita\"}"
     },
     {
+      "name": "coupon removed by Papá",
+      "frame": "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Ir al cine juntos\",\"tag\":\"papa\",\"tier\":\"special\",\"state\":\"removed\"}"
+    },
+    {
       "name": "redeem",
       "frame": "{\"v\":1,\"t\":\"redeem\",\"id\":\"k3x9\"}"
     },

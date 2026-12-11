@@ -828,6 +828,7 @@ void App::handleBond(const Frame& f, uint32_t now) {
 }
 
 void App::handleCoupon(const Frame& f, uint32_t now) {
+  if (f.couponState == CouponState::Removed) { removeCoupon(f.id, now); return; }
   Coupon* c = nullptr;
   for (auto& x : coupons_) if (x.id == f.id) c = &x;
   bool fresh = c == nullptr;
@@ -927,6 +928,24 @@ void App::showNextGift(uint32_t now) {
   reveal_.pop_front();
   go(Screen::Gift, now);
   emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::LevelUp));
+}
+
+// Papá took a coupon back from the phone app: it quietly leaves the wallet, any
+// unopened gift box for it and any redeem request still being retried.
+void App::removeCoupon(const std::string& id, uint32_t now) {
+  bool had = false;
+  for (size_t i = coupons_.size(); i-- > 0;)
+    if (coupons_[i].id == id) { coupons_.erase(coupons_.begin() + static_cast<long>(i)); had = true; }
+  for (size_t i = reveal_.size(); i-- > 0;)
+    if (reveal_[i] == id) reveal_.erase(reveal_.begin() + static_cast<long>(i));
+  for (size_t i = outbox_.size(); i-- > 0;)
+    if (!outbox_[i].isAck && outbox_[i].id == id) outbox_.erase(outbox_.begin() + static_cast<long>(i));
+  if ((vm_.screen == Screen::Gift && vm_.giftId == id) || (vm_.screen == Screen::CouponView && vm_.couponId == id)) {
+    vm_.walletPage = 0;
+    go(Screen::Wallet, now);
+  }
+  if (vm_.screen == Screen::Wallet && vm_.walletPage >= walletPages()) vm_.walletPage = walletPages() - 1;
+  if (had) emit(EffectType::Persist);
 }
 
 void App::redeem(const std::string& id, uint32_t now) {
@@ -1304,7 +1323,7 @@ std::string App::serializeInbox() const {
   std::string out;
   for (const auto& c : coupons_) {
     if (vm_.demo && c.id == kDemoId) continue;
-    static const char* states[4] = {"new", "wallet", "pending", "used"};
+    static const char* states[5] = {"new", "wallet", "pending", "used", "removed"};
     w.boolean("cp", true).str("id", c.id).str("title", c.title).boolean("ab", c.tagAbuela).num("tier", c.tier);
     w.str("state", states[static_cast<int>(c.state)]).str("note", c.note);
     out += w.done();

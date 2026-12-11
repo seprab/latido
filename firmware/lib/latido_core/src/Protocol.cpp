@@ -199,6 +199,7 @@ bool decodeFrame(const std::string& json, Frame& out, std::string* err) {
     else if (s == "wallet") out.couponState = CouponState::Wallet;
     else if (s == "pending") out.couponState = CouponState::Pending;
     else if (s == "used") out.couponState = CouponState::Used;
+    else if (s == "removed") out.couponState = CouponState::Removed;
     else return setErr(err, "bad state");
     if (j.has("note") && (!j.getString("note", out.note) || out.note.size() > 80 || !utf8Valid(out.note)))
       return setErr(err, "bad note");
@@ -271,7 +272,7 @@ std::string encodeFrame(const Frame& f) {
     }
     case FrameType::Coupon: {
       static const char* tiers[3] = {"common", "special", "rare"};
-      static const char* states[4] = {"new", "wallet", "pending", "used"};
+      static const char* states[5] = {"new", "wallet", "pending", "used", "removed"};
       w.str("t", "coupon").str("id", f.id).str("title", f.title).str("tag", f.tagAbuela ? "abuela" : "papa");
       w.str("tier", tiers[f.tier < 0 || f.tier > 2 ? 0 : f.tier]).str("state", states[static_cast<int>(f.couponState)]);
       if (!f.note.empty()) w.str("note", f.note);

@@ -26,6 +26,7 @@ static const Fixture kFixtures_valid[] = {
   {"bond waiting on the pad during a visit", "{\"v\":1,\"t\":\"bond\",\"fuel\":100,\"pos\":1000,\"trips\":8,\"waiting\":true,\"mode\":\"visit\",\"gifts\":8}"},
   {"new coupon", "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Ir al cine juntos\",\"tag\":\"papa\",\"tier\":\"special\",\"state\":\"new\"}"},
   {"coupon back in wallet with a note", "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Comida china con la abuela\",\"tag\":\"abuela\",\"tier\":\"special\",\"state\":\"wallet\",\"note\":\"En mi pr\xc3""\xb3""xima visita\"}"},
+  {"coupon removed by Pap\xc3""\xa1""", "{\"v\":1,\"t\":\"coupon\",\"id\":\"k3x9\",\"title\":\"Ir al cine juntos\",\"tag\":\"papa\",\"tier\":\"special\",\"state\":\"removed\"}"},
   {"redeem", "{\"v\":1,\"t\":\"redeem\",\"id\":\"k3x9\"}"},
   {"call ring from papa", "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"ring\",\"from\":\"papa\"}"},
   {"call decline with reason", "{\"v\":1,\"t\":\"call\",\"id\":\"c1\",\"action\":\"decline\",\"reason\":\"sleep\"}"},
