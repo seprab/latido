@@ -50,11 +50,21 @@ label { display:block; margin:12px 0 6px; color:var(--muted); font-size:14px; }
 .bar i { display: block; height: 100%; background: var(--yellow); }
 .bar.fuel i { background: var(--pink); }
 .modes button[aria-pressed="true"] { background: var(--yellow); color: #1b1446; }
-.inbox-item { display:flex; gap:12px; align-items:center; border-top:1px solid var(--line); padding:10px 0; }
+.inbox-item { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; border-top:1px solid var(--line); padding:10px 0; }
 .inbox-item .what { flex:1; }
 .inbox-item small { color: var(--muted); display:block; }
-.inbox-item.new .what::before { content:"● "; color: var(--pink); }
+.inbox-item.new .what > div::before { content:"● "; color: var(--pink); }
 .inbox-item button { min-width:96px; }
+.player { flex-basis:100%; }
+.player .bar { margin:10px 0 6px; }
+.player .bar i { width:0; background: var(--mint); transition: width .1s; }
+.player .times { display:flex; justify-content:space-between; color: var(--muted); font-size:13px; font-variant-numeric: tabular-nums; }
+.seek { -webkit-appearance:none; appearance:none; width:100%; height:28px; margin:2px 0 0; background:transparent; }
+.seek::-webkit-slider-runnable-track { height:8px; border-radius:4px; background: linear-gradient(var(--yellow), var(--yellow)) 0 0 / var(--p, 0%) 100% no-repeat, #10153f; }
+.seek::-webkit-slider-thumb { -webkit-appearance:none; width:20px; height:20px; margin-top:-6px; border-radius:50%; border:0; background: var(--yellow); }
+.seek::-moz-range-track { height:8px; border-radius:4px; background:#10153f; }
+.seek::-moz-range-progress { height:8px; border-radius:4px; background: var(--yellow); }
+.seek::-moz-range-thumb { width:20px; height:20px; border-radius:50%; border:0; background: var(--yellow); }
 .coupon { border-top: 1px solid var(--line); padding: 10px 0; }
 .coupon small { color: var(--muted); display: block; }
 .pool-item { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; font-size: 15px; }
@@ -115,6 +125,12 @@ select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(
     <p class="hint">Sus mensajes de los últimos días. Escucharlos aquí también le avisa a su dispositivo que ya los oíste.</p>
     <div id="inboxList"></div>
     <div class="msg" id="inboxMsg" aria-live="polite"></div>
+    <!-- moved under the row being played -->
+    <div class="player" id="nowPlaying" hidden>
+      <div class="bar" id="dlBar"><i></i></div>
+      <input type="range" class="seek" id="seek" min="0" max="1" step="any" value="0" aria-label="Posición en la nota">
+      <div class="times"><span id="tNow">0:00</span><span id="tLen">0:00</span></div>
+    </div>
   </div>
 </section>
 
@@ -227,12 +243,22 @@ async function refresh() {
 }
 
 // ---------------------------------------------------------------- playback of LAD1 notes
-function playPcm(pcm, rate) {
-  const c = ctx(), buf = c.createBuffer(1, pcm.length, rate), ch = buf.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-  const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start();
-  return src;
+// Notes play through an <audio> element, not Web Audio: on iPhone, Web Audio follows the
+// ring/silent switch (silent mode = no sound at all), while a media element plays like a
+// video or podcast. iOS only lets an element start from a tap, but once it has started
+// from one it may play again later, so taps that await first call unlockPlayer().
+const player = new Audio();
+const wavUrl = (pcm, rate) => URL.createObjectURL(new Blob([pcmToWav(pcm, rate)], { type: "audio/wav" }));
+const SILENCE = wavUrl(new Int16Array(800), VOICE_RATE);
+let playerUrl = "";
+function unlockPlayer() { player.src = SILENCE; player.play().catch(() => {}); }
+function loadPcm(pcm, rate) {
+  if (playerUrl) URL.revokeObjectURL(playerUrl);
+  playerUrl = wavUrl(pcm, rate);
+  player.src = playerUrl;
+  return playerUrl;
 }
+function playPcm(pcm, rate) { loadPcm(pcm, rate); return player.play(); }
 
 async function upload(bytes, src) {
   const r = await api("/voice", { method: "POST", headers: { "X-Id": newId(), "X-Src": src }, body: bytes });
@@ -280,7 +306,7 @@ const recBtn = $("#recBtn");
 recBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); recBtn.setPointerCapture(e.pointerId); startRec(); });
 recBtn.addEventListener("pointerup", stopRec);
 recBtn.addEventListener("pointercancel", stopRec);
-$("#playNote").onclick = () => { const d = adpcmDecode(note); if (d) playPcm(d.pcm, d.rate); };
+$("#playNote").onclick = () => { const d = adpcmDecode(note); releaseMessage(); if (d) playPcm(d.pcm, d.rate).catch((e) => say($("#vozMsg"), `No se pudo reproducir (${e.message}).`, true)); };
 $("#sendNote").onclick = async () => {
   $("#sendNote").disabled = true;
   try { const r = await upload(note, "mic"); say($("#vozMsg"), r.pushed ? "¡Enviado! Ya le llegó." : "Enviado. Le llegará cuando se conecte."); note = null; $("#playNote").disabled = true; refresh(); }
@@ -292,8 +318,7 @@ $("#heartBtn").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- his messages (Buzón)
-let playing = null, inboxNew = 0;
-function stopPlaying() { if (playing) { try { playing.stop(); } catch {} playing = null; } }
+let inboxNew = 0, inboxSig = "";
 const ago = (ts) => new Date(ts * 1000).toLocaleString("es-CO", { weekday: "short", hour: "numeric", minute: "2-digit" });
 async function loadInbox() {
   const r = await api("/inbox");
@@ -302,8 +327,12 @@ async function loadInbox() {
   inboxNew = box.filter((e) => !e.heard).length;
   $("#buzonTab").textContent = inboxNew ? `Buzón (${inboxNew})` : "Buzón";
   if (!$("#buzon").classList.contains("on")) return;
-  const list = $("#inboxList"); list.innerHTML = "";
-  if (!box.length) { list.append(el("div", "hint", "No hay mensajes suyos por ahora.")); return; }
+  const list = $("#inboxList"), sig = JSON.stringify(box);
+  if (sig === inboxSig && list.childElementCount) return;  // nothing changed: leave the rows (and a note playing) alone
+  inboxSig = sig;
+  list.innerHTML = "";
+  let shown = false;
+  if (!box.length) list.append(el("div", "hint", "No hay mensajes suyos por ahora."));
   for (const e of box) {
     const row = el("div", `inbox-item${e.heard ? "" : " new"}`), what = el("div", "what");
     const label = e.kind === "voice" ? `Nota de voz · ${Math.max(1, Math.round(e.ms / 1000))} s` : e.kind === "heart" ? "Un corazón ❤️" : e.txt;
@@ -314,30 +343,138 @@ async function loadInbox() {
       play.type = "button";
       play.onclick = () => playMessage(e, play);
       row.append(play);
+      if (now && now.id === e.id) { now.btn = play; row.append(np.box); setState(now.state); shown = true; }
     } else if (!e.heard) {
       api(`/inbox/${e.id}/seen`, { method: "POST" });  // seeing a heart or text is hearing it
     }
     list.append(row);
   }
+  if (now && !shown) { player.pause(); releaseMessage(); }  // its audio expired
 }
+
+// The note in the player, shown under its row: a download bar, then a timeline to drag.
+// now = { id, state: "loading" | "playing" | "paused" | "ended", dur (s), url, btn, abort }
+let now = null, dragging = false;
+const np = { box: $("#nowPlaying"), dl: $("#dlBar"), seek: $("#seek"), tNow: $("#tNow"), tLen: $("#tLen") };
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const BUTTON = { loading: "Cargando…", playing: "Pausar", paused: "Seguir", ended: "Escuchar" };
+function setState(s) {
+  now.state = s;
+  const loading = s === "loading";
+  now.btn.textContent = BUTTON[s];
+  now.btn.disabled = loading;
+  np.dl.hidden = !loading;
+  np.seek.hidden = loading;
+  if (!loading) showPos(s === "ended" ? now.dur : player.currentTime);
+  if (s === "playing") { markHeard(now.entry); requestAnimationFrame(tick); }
+}
+// Hearing it here tells his device, like listening on the Core2 does.
+function markHeard(e) {
+  if (e.heard) return;
+  e.heard = true;
+  api(`/inbox/${e.id}/seen`, { method: "POST" }).then((r) => (r.ok ? loadInbox() : (e.heard = false))).catch(() => (e.heard = false));
+}
+function showDownload(f) {
+  np.dl.firstChild.style.width = `${Math.round(f * 100)}%`;
+  np.tNow.textContent = `Descargando… ${Math.round(f * 100)} %`;
+  np.tLen.textContent = clock(now.dur);
+}
+function showPos(t) {
+  t = Math.min(t, now.dur);
+  np.seek.max = now.dur;
+  if (!dragging) np.seek.value = t;
+  np.seek.style.setProperty("--p", `${(t / now.dur) * 100}%`);
+  np.tNow.textContent = clock(t);
+  np.tLen.textContent = clock(now.dur);
+}
+function tick() {
+  if (!now || now.state !== "playing") return;
+  showPos(player.currentTime);
+  requestAnimationFrame(tick);
+}
+function releaseMessage() {
+  if (!now) return;
+  if (now.abort) now.abort.abort();
+  const b = now.btn;
+  now = null;
+  np.box.hidden = true;
+  b.textContent = "Escuchar";
+  b.disabled = false;
+}
+// Player events only count for the current note's audio (not the unlock silence or the Voz preview).
+const ours = () => now && now.state !== "loading" && player.src === now.url;
+player.addEventListener("play", () => ours() && setState("playing"));
+player.addEventListener("pause", () => ours() && setState(player.ended ? "ended" : "paused"));
+player.addEventListener("ended", () => ours() && setState("ended"));
+np.seek.addEventListener("input", () => {
+  if (!ours()) return;
+  dragging = true;
+  player.currentTime = Number(np.seek.value);
+  if (now.state === "ended") setState("paused");  // dragged back from the end: Seguir continues from there
+  showPos(Number(np.seek.value));
+});
+np.seek.addEventListener("change", () => { dragging = false; });
+
+// Downloads a voice note and reports progress (0..1). The exact size comes from the LAD1
+// header in the first bytes; until then it is estimated from the note's length.
+async function download(path, guess, onProgress, signal) {
+  const r = await api(path, { signal });
+  if (r.status === 404) throw new Error("ya no está disponible");
+  if (!r.ok) throw new Error(r.status);
+  if (!r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
+  const reader = r.body.getReader(), parts = [];
+  let got = 0, total = guess;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!parts.length && value.length >= 12) total = 12 + Math.ceil(new DataView(value.buffer, value.byteOffset, 12).getUint32(8, true) / 2);
+    parts.push(value);
+    got += value.length;
+    onProgress(Math.min(1, got / total));
+  }
+  const out = new Uint8Array(got);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
 async function playMessage(e, btn) {
-  const c = ctx(); c.resume();  // iOS: unlock audio inside the tap, before any await
-  stopPlaying();
-  btn.disabled = true;
-  say($("#inboxMsg"), "Cargando…");
-  try {
-    const r = await api(`/voice/${e.blob}`);
-    if (r.status === 404) throw new Error("ya no está disponible");
-    if (!r.ok) throw new Error(r.status);
-    const d = adpcmDecode(new Uint8Array(await r.arrayBuffer()));
-    if (!d) throw new Error("audio dañado");
-    await c.resume();
-    playing = playPcm(d.pcm, d.rate);
+  if (now && now.id === e.id && now.state !== "loading") {  // same note: pause, continue or replay, no download
+    if (now.state === "playing") { player.pause(); return; }
+    if (now.state === "ended") player.currentTime = 0;
     say($("#inboxMsg"), "");
-    if (!e.heard) { await api(`/inbox/${e.id}/seen`, { method: "POST" }); e.heard = true; }
-    loadInbox();
-  } catch (err) { say($("#inboxMsg"), `No se pudo reproducir (${err.message}).`, true); }
-  btn.disabled = false;
+    player.play().catch((err) => say($("#inboxMsg"), `No se pudo reproducir (${err.message}).`, true));
+    return;
+  }
+  unlockPlayer();  // iOS: start the player inside the tap, before any await (also stops a note playing)
+  releaseMessage();
+  const mine = now = { id: e.id, entry: e, dur: e.ms / 1000, btn, abort: new AbortController() };
+  btn.closest(".inbox-item").append(np.box);
+  np.box.hidden = false;
+  setState("loading");
+  showDownload(0);
+  say($("#inboxMsg"), "");
+  try {
+    const bytes = await download(`/voice/${e.blob}`, 12 + Math.ceil((e.ms * VOICE_RATE) / 2000), (f) => mine === now && showDownload(f), mine.abort.signal);
+    if (mine !== now) return;  // another note was picked meanwhile
+    const d = adpcmDecode(bytes);
+    if (!d) throw new Error("audio dañado");
+    mine.dur = d.pcm.length / d.rate;
+    mine.url = loadPcm(d.pcm, d.rate);
+    mine.abort = null;
+    setState("paused");
+  } catch (err) {
+    if (mine !== now) return;
+    releaseMessage();
+    say($("#inboxMsg"), `No se pudo reproducir (${err.message}).`, true);
+    return;
+  }
+  // The play event switches to "playing". If the browser wants a fresh tap, the note
+  // stays loaded and "Seguir" plays it.
+  try { await player.play(); }
+  catch {
+    if (mine === now) say($("#inboxMsg"), "Toca «Seguir» para escucharla.");
+  }
 }
 
 // ---------------------------------------------------------------- AI controls
