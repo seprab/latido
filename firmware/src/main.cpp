@@ -50,13 +50,17 @@ using namespace latido;
 // so a log captured on a laptop shows exactly when and why a device went offline.
 #define LOGF(fmt, ...) Serial.printf("[%7lu] " fmt "\n", static_cast<unsigned long>(millis() / 1000), ##__VA_ARGS__)
 
-static const char* kFwVersion = "0.9.1";
+static const char* kFwVersion = "0.9.2";
 
 namespace {
 
 const uint32_t kFrameMs = 33;
 const uint32_t kSetupComboMs = 3000;
 const uint32_t kPersistDelayMs = 1500;
+const uint32_t kOtaEveryMs = 6UL * 3600UL * 1000UL;  // look for an update
+const uint32_t kOtaSoonMs = 10UL * 60UL * 1000UL;    // he was using it, or bedtime: look again soon
+const uint32_t kOtaRetryMs = 30UL * 60UL * 1000UL;   // a download failed: try again
+const uint32_t kOtaStallMs = 30000;                   // no bytes for this long: give up this try
 const int kMaxNetworks = 8;
 const size_t kRecMaxSamples = kVoiceRate * 31;
 const size_t kRecChunk = 512;
@@ -195,36 +199,85 @@ void post(Job* j) {
 volatile float otaProgress = 0.f;
 void otaProgressCb(size_t done, size_t total) { otaProgress = total ? static_cast<float>(done) / total : 0.f; }
 
+// The image is streamed into the other app slot. The running firmware is untouched until
+// the whole image is in and verified, so a cut download (or switching the device off)
+// just leaves this version running and the next try starts over.
+// Every way out resets otaProgress: while it is between 0 and 1 the main loop keeps
+// ACTUALIZANDO on screen, and that screen takes no buttons. (0.9.1 and older left it set
+// after a stalled download, so the device sat on ACTUALIZANDO until switched off.)
 bool runOta(Result& res) {
-  HttpResult meta = http("GET", String("/fw/") + (LATIDO_ROLE == Role::Papa ? "papa" : "hijo") + ".json", nullptr);
+  const char* role = LATIDO_ROLE == Role::Papa ? "papa" : "hijo";
+  HttpResult meta = http("GET", String("/fw/") + role + ".json", nullptr);
   if (meta.status != 200) return false;
   FlatJson j;
   std::string version;
   if (!j.parse(std::string(meta.body.begin(), meta.body.end())) || !j.getString("version", version)) return false;
   if (compareVersions(version, kFwVersion) <= 0) return false;
-  res.answer = version;  // tells the main loop an update is coming
+  res.answer = version;  // tells the main loop an update was available
+  LOGF("ota: %s available (running %s)", version.c_str(), kFwVersion);
+  // ACTUALIZANDO from now on: waking the screen also takes Wi-Fi out of power save, which
+  // matters for a ~3 MB download (see setLowPower).
+  otaProgress = 0.001f;
 
-  // Stream the image straight into the OTA partition.
+  uint32_t t0 = millis();
+  size_t done = 0, len = 0;
+  const char* why = nullptr;
   WiFiClientSecure client;
   secure(client);
   HTTPClient h;
-  h.begin(client, String("https://") + LATIDO_HOST + "/fw/" + (LATIDO_ROLE == Role::Papa ? "papa" : "hijo") + ".bin");
-  h.addHeader("Authorization", String("Bearer ") + LATIDO_TOKEN);
-  if (h.GET() != 200) { h.end(); return false; }
-  int len = h.getSize();
-  if (len <= 0 || !Update.begin(static_cast<size_t>(len))) { h.end(); return false; }
-  WiFiClient* s = h.getStreamPtr();
-  uint8_t buf[2048];
-  size_t done = 0;
-  while (done < static_cast<size_t>(len) && h.connected()) {
-    size_t n = s->readBytes(buf, sizeof(buf));
-    if (!n) break;
-    Update.write(buf, n);
-    done += n;
-    otaProgressCb(done, static_cast<size_t>(len));
+  h.setTimeout(15000);
+  if (!h.begin(client, String("https://") + LATIDO_HOST + "/fw/" + role + ".bin")) {
+    why = "bad url";
+  } else {
+    h.addHeader("Authorization", String("Bearer ") + LATIDO_TOKEN);
+    int status = h.GET();
+    int size = status == 200 ? h.getSize() : -1;
+    if (status != 200) {
+      LOGF("ota: GET .bin -> %d (%s)", status, status < 0 ? HTTPClient::errorToString(status).c_str() : "http");
+      why = "download refused";
+    } else if (size <= 0) {
+      why = "no content-length";
+    } else if (!Update.begin(static_cast<size_t>(size))) {
+      why = Update.errorString();
+    } else {
+      len = static_cast<size_t>(size);
+      WiFiClient* s = h.getStreamPtr();
+      uint8_t buf[2048];
+      uint32_t lastData = millis(), lastLog = millis();
+      // Wait out Wi-Fi hiccups: a slow network stalls for seconds at a time (the stream's
+      // own 5 s read timeout used to end the download at the first one).
+      while (done < len) {
+        int a = s->available();  // negative on a TLS error
+        size_t avail = a > 0 ? static_cast<size_t>(a) : 0;
+        if (!avail) {
+          if (!s->connected()) { why = "connection closed"; break; }
+          if (millis() - lastData > kOtaStallMs) { why = "stalled"; break; }
+          delay(5);
+          continue;
+        }
+        size_t want = std::min(avail, std::min(sizeof(buf), len - done));
+        size_t n = s->readBytes(buf, want);
+        if (!n) continue;
+        if (Update.write(buf, n) != n) { why = Update.errorString(); break; }
+        done += n;
+        lastData = millis();
+        otaProgressCb(done, len);
+        if (millis() - lastLog >= 10000) {
+          lastLog = millis();
+          LOGF("ota: %u of %u bytes, rssi %d", static_cast<unsigned>(done), static_cast<unsigned>(len), WiFi.RSSI());
+        }
+      }
+    }
   }
   h.end();
-  return Update.end(true) && Update.isFinished();
+  if (!why && !Update.end()) why = Update.errorString();  // checks the size and the image
+  if (why) Update.abort();
+  uint32_t ms = millis() - t0;
+  LOGF("ota: %s after %u of %u bytes in %u ms (%u B/s)%s%s", why ? "FAILED" : "installed", static_cast<unsigned>(done),
+       static_cast<unsigned>(len), static_cast<unsigned>(ms), static_cast<unsigned>(ms ? done * 1000ULL / ms : 0),
+       why ? ": " : "", why ? why : "");
+  if (why) otaProgress = 0.f;
+  return !why;
 }
 
 // Chispa: on the ESP32 a TLS handshake takes about a second, so it happens while he
@@ -923,6 +976,7 @@ void handleResults(uint32_t now) {
           delay(500);
           ESP.restart();
         }
+        if (!r->answer.empty()) nextOtaCheck = now + kOtaRetryMs;  // there is an update; this try failed
         app->setUpdate(false, 0.f, now);
         break;
     }
@@ -1209,8 +1263,12 @@ void loop() {
     checkRelayHealth(now);
   }
   if (now >= nextOtaCheck && WiFi.status() == WL_CONNECTED) {
-    nextOtaCheck = now + 6UL * 3600UL * 1000UL;
-    post(new Job{JobType::OtaCheck, "", {}});
+    // ACTUALIZANDO takes over the screen and lights it, so an update only starts from
+    // Home (screen on or asleep) and never at bedtime; otherwise it looks again soon.
+    const ViewModel& v = app->view();
+    bool idle = v.screen == Screen::Home && !v.quiet;
+    nextOtaCheck = now + (idle ? kOtaEveryMs : kOtaSoonMs);
+    if (idle) post(new Job{JobType::OtaCheck, "", {}});
   }
   if (otaProgress > 0.f && otaProgress < 1.f) app->setUpdate(true, otaProgress, now);
 
