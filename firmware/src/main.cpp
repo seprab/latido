@@ -1262,6 +1262,9 @@ void loop() {
     checkBattery(now);
     checkRelayHealth(now);
   }
+#ifndef LATIDO_NO_SELF_OTA
+  // Off in launcher builds (env papa-launcher): under the M5 Launcher, Update would write
+  // the next OTA slot, which holds another installed app. Updates come from the SD card.
   if (now >= nextOtaCheck && WiFi.status() == WL_CONNECTED) {
     // ACTUALIZANDO takes over the screen and lights it, so an update only starts from
     // Home (screen on or asleep) and never at bedtime; otherwise it looks again soon.
@@ -1270,6 +1273,7 @@ void loop() {
     nextOtaCheck = now + (idle ? kOtaEveryMs : kOtaSoonMs);
     if (idle) post(new Job{JobType::OtaCheck, "", {}});
   }
+#endif
   if (otaProgress > 0.f && otaProgress < 1.f) app->setUpdate(true, otaProgress, now);
 
   static uint32_t lastStatus = 0;
