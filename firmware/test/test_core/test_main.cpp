@@ -775,6 +775,45 @@ void test_power_button_hold_plays_goodbye_then_powers_off() {
   TEST_ASSERT_FALSE(has(drain(night), EffectType::Chime)); // bedtime: silent
 }
 
+#ifdef LATIDO_LAUNCHER
+// Launcher builds (env native-launcher mirrors env papa-launcher): a quick tap on the
+// power button goes back to the M5 Launcher; a hold still plays the goodbye and powers off.
+void test_launcher_tap_goes_to_launcher_hold_still_powers_off() {
+  App app = appOnPage(37, kPagePower);
+  app.tick(2000, 600, 600);
+  drain(app);
+  app.onTouch(Touch::Down, kBtnX, kBtnY, 2100);
+  app.onTouch(Touch::Up, kBtnX, kBtnY, 2100 + kLauncherTapMs - 1);
+  auto fx = drain(app);
+  TEST_ASSERT_TRUE(has(fx, EffectType::Launcher));
+  TEST_ASSERT_TRUE(has(fx, EffectType::StopPlay));
+  TEST_ASSERT_FALSE(has(fx, EffectType::PowerOff));
+  TEST_ASSERT_TRUE(app.view().toast.empty());
+
+  App slow = appOnPage(38, kPagePower);                   // a hold given up halfway: only the hint
+  slow.tick(2000, 600, 600);
+  drain(slow);
+  slow.onTouch(Touch::Down, kBtnX, kBtnY, 2100);
+  slow.tick(2100 + kLauncherTapMs, 600, 600);
+  slow.onTouch(Touch::Up, kBtnX, kBtnY, 2100 + kLauncherTapMs);
+  TEST_ASSERT_FALSE(has(drain(slow), EffectType::Launcher));
+  TEST_ASSERT_FALSE(slow.view().toast.empty());
+  TEST_ASSERT_TRUE(slow.view().screen == Screen::Home);
+
+  App hold = appOnPage(39, kPagePower);                   // the full hold still powers off
+  hold.tick(2000, 600, 600);
+  drain(hold);
+  hold.onTouch(Touch::Down, kBtnX, kBtnY, 3000);
+  hold.tick(3000 + kPowerHoldMs, 600, 600);
+  TEST_ASSERT_TRUE(hold.view().screen == Screen::PowerOff);
+  hold.onTouch(Touch::Up, kBtnX, kBtnY, 3000 + kPowerHoldMs + 10);
+  hold.tick(3000 + kPowerHoldMs + kPowerOffAnimMs, 600, 600);
+  fx = drain(hold);
+  TEST_ASSERT_TRUE(has(fx, EffectType::PowerOff));
+  TEST_ASSERT_FALSE(has(fx, EffectType::Launcher));
+}
+#endif
+
 void test_boot_animation_then_home_or_wifi_setup() {
   App app = makeApp(36);
   app.boot(0);
@@ -1656,6 +1695,9 @@ int main(int, char**) {
   RUN_TEST(test_swipe_starting_on_record_button_drops_the_note);
   RUN_TEST(test_wifi_page_and_offline_line_open_setup);
   RUN_TEST(test_power_button_hold_plays_goodbye_then_powers_off);
+#ifdef LATIDO_LAUNCHER
+  RUN_TEST(test_launcher_tap_goes_to_launcher_hold_still_powers_off);
+#endif
   RUN_TEST(test_boot_animation_then_home_or_wifi_setup);
   RUN_TEST(test_sleep_returns_to_the_record_page);
   RUN_TEST(test_without_calls_b_opens_prizes_and_rings_are_declined);

@@ -17,6 +17,9 @@
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
+#ifdef LATIDO_LAUNCHER
+#include <esp_sleep.h>
+#endif
 #include <time.h>
 
 #include <AudioFileSourcePROGMEM.h>
@@ -833,6 +836,36 @@ void powerDown() {
   M5.Power.powerOff();
 }
 
+#ifdef LATIDO_LAUNCHER
+// Launcher builds: a tap on the power button hands the device back to the M5 Launcher.
+// Same clean-up as powerDown (kept separate so other builds compile exactly as before),
+// then a 1 ms deep sleep: on a deep-sleep wake the Launcher's bootloader starts the Launcher.
+void toLauncher() {
+  LOGF("launcher (button)");
+  stopAllAudio();
+  M5.Power.setVibration(0);
+  prefs.begin("latido", false);
+  prefs.putString("inbox", app->serializeInbox().c_str());
+  prefs.putUChar("volume", static_cast<uint8_t>(soundLevel));
+  prefs.end();
+  if (socketStarted) {  // Papá's side shows him offline right away
+    sockClosing = true;
+    for (int i = 0; i < 50 && sockClosing; ++i) delay(10);
+  }
+  M5.Display.wakeup();
+  M5.Display.setBrightness(100);
+  M5.Display.fillScreen(TFT_BLACK);
+  M5.Display.setTextColor(TFT_WHITE);
+  M5.Display.setFont(&fonts::efontJA_24);
+  M5.Display.drawCenterString("Volviendo al", 160, 90);
+  M5.Display.drawCenterString("Launcher...", 160, 124);
+  Serial.flush();
+  delay(400);
+  esp_sleep_enable_timer_wakeup(1000);
+  esp_deep_sleep_start();
+}
+#endif
+
 // ================================================================ effects & results
 
 void runEffects(uint32_t now) {
@@ -889,6 +922,9 @@ void runEffects(uint32_t now) {
         break;
       case EffectType::SaveWifi: saveNetwork(e.a, e.b); break;
       case EffectType::PowerOff: powerDown(); break;
+#ifdef LATIDO_LAUNCHER
+      case EffectType::Launcher: toLauncher(); break;
+#endif
     }
   }
   if (volumeSaveAt && now >= volumeSaveAt) {
@@ -1054,6 +1090,9 @@ void readSerialCommands(uint32_t now) {
     else if (sscanf(line, "move %d %d", &x, &y) == 2) app->onTouch(Touch::Move, x, y, now);
     else if (!strcmp(line, "wipe")) app->clearInbox(now);
     else if (!strcmp(line, "off")) app->powerOff(now);
+#ifdef LATIDO_LAUNCHER
+    else if (!strcmp(line, "launcher")) { LOGF("serial: launcher"); toLauncher(); }
+#endif
     else if (!strcmp(line, "demo")) app->previewGift("Cocinar la misma receta por videollamada", 1, now);
     else { LOGF("serial: unknown command '%s'", line); continue; }
     LOGF("serial: %s", line);

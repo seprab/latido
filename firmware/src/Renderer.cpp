@@ -517,8 +517,15 @@ void Renderer::powerPage(const App& app) {
         rect(80 + static_cast<int>(std::lround(std::cos(rad) * (24 + w))), kHomeBtnY / 2 + static_cast<int>(std::lround(std::sin(rad) * (24 + w))), 1, 1, '4');
       }
     text("SIGUE PRESIONANDO...", 80, kPageTextY, '4', 1, 1);
-  } else if ((t / 700) % 4 != 3) {
-    text("MANT\xC3\x89N PARA APAGAR", 80, kPageTextY, '7', 1, 1);
+  } else {
+#ifdef LATIDO_LAUNCHER
+    // Launcher builds: the tap (back to the Launcher) first and highlighted, then the hold.
+    unsigned phase = (t / 700) % 8;
+    if (phase < 3) text("TOCA: IR AL LAUNCHER", 80, kPageTextY, '4', 1, 1);
+    else if (phase >= 4 && phase < 7) text("MANT\xC3\x89N: APAGAR", 80, kPageTextY, '7', 1, 1);
+#else
+    if ((t / 700) % 4 != 3) text("MANT\xC3\x89N PARA APAGAR", 80, kPageTextY, '7', 1, 1);
+#endif
   }
 }
 

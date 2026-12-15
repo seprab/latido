@@ -620,6 +620,16 @@ void App::homeTouch(Touch phase, int x, int y, uint32_t now) {
       if (vm_.volume > 0 && !vm_.quiet) emit(EffectType::Chime, static_cast<uint8_t>(ChimeKind::RecStart));
       break;
     case kPressPower:  // let go before the ring filled up
+#ifdef LATIDO_LAUNCHER
+      // Launcher builds (papá's device under the M5 Launcher): a tap goes back to the
+      // Launcher, a hold still powers off. A hold given up halfway only shows the hint.
+      if (now - vm_.holdStartMs < kLauncherTapMs) {
+        emit(EffectType::StopPlay);
+        emit(EffectType::Vibrate, static_cast<uint8_t>(VibPattern::Tap));
+        emit(EffectType::Launcher);
+        break;
+      }
+#endif
       toast("Mant\xC3\xA9n presionado para apagar", now);  // Mantén
       break;
     default:

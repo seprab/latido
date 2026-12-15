@@ -49,6 +49,9 @@ enum class EffectType : uint8_t {
   SetVolume,   // arg: 0..kVolumeSteps, 0 = silent (main.cpp applies and remembers it)
   FetchUsage,  // Papá's device: ask the relay for the Workers AI usage (answer: onUsage)
   PowerOff,    // the closing animation has played: save everything and switch the power off
+#ifdef LATIDO_LAUNCHER
+  Launcher,    // launcher builds: save everything and hand the device back to the M5 Launcher
+#endif
 };
 enum class VibPattern : uint8_t { Heartbeat, Tap, Strong };
 enum class ChimeKind : uint8_t { Incoming, Sent, Seen, LevelUp, Error, RecStart, Ring, Ringback, PowerOff };

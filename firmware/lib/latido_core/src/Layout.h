@@ -55,6 +55,9 @@ static const int kVolumeDefault = 7;
 static const int kPageTapY0 = 26;
 // Power page: hold the big button this long to turn the device off.
 static const unsigned kPowerHoldMs = 1500;
+#ifdef LATIDO_LAUNCHER
+static const unsigned kLauncherTapMs = 600;  // launcher builds: a tap this short on the power button opens the Launcher
+#endif
 
 // Status bar, right side (signal + battery): tap on the home screen to change Wi-Fi.
 static const int kWifiTapX0 = 236, kWifiTapY1 = 30;
