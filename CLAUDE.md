@@ -43,7 +43,7 @@ on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
 - Child safety for Chispa: strict Spanish kid system prompt, Llama Guard on the question
   AND the answer, fail closed (gentle redirect if a check errors), daily limit, allowed
   hours, push-to-talk only, Q&A log visible to Sergio, remote kill switch.
-- Rocket/coupons: moves only on interactions (never with time, silence or visits); max one gift
+- Rocket/coupons: moves only on messages HE sends (not Papá's, not listens; never with time, silence or visits); max one gift
   per Monday-Sunday week (Bogotá time); never goes backwards;
   coupons are only removed by Papá from the phone app (Quitar), never automatically;
   tuned by year simulations in `relay/test/bond.test.js`.

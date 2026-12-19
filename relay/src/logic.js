@@ -433,7 +433,8 @@ export class RelayCore {
     const err = validateFrame(f);
     if (err) return { error: err };
     const r = await this.enqueue(f.to, f.id, f);
-    if (!r.duplicate) await this.bump(f.kind);
+    // Only his messages move the rocket (Papá's, from his device or phone, don't).
+    if (!r.duplicate && fromRole === "hijo") await this.bump(f.kind);
     if (!r.duplicate && fromRole === "hijo") await this.logForPhone(f);
     if (this.transport.isOnline(fromRole)) {
       this.transport.send(fromRole, JSON.stringify({ v: 1, t: "ack", id: f.id, state: "relayed", from: "relay", to: fromRole }));
@@ -486,13 +487,10 @@ export class RelayCore {
     return { error: "unexpected frame" };
   }
 
-  // `role` heard message `id`: the sender's device gets "seen", and the first listen
-  // (from a device or Papá's phone, whichever is first) fuels the rocket.
+  // `role` heard message `id`: the sender's device gets "seen". Listening doesn't move
+  // the rocket: only his messages do (see deliverMsg).
   async markSeen(role, id) {
-    if (!(await this.store.get(`seenack:${id}`))) {
-      await this.store.put(`seenack:${id}`, 1);
-      await this.bump("listen");
-    }
+    if (!(await this.store.get(`seenack:${id}`))) await this.store.put(`seenack:${id}`, 1);
     const box = await this.store.get("pinbox");
     if (role === "papa" && box) {
       const e = box.find((x) => x.id === id);

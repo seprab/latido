@@ -143,14 +143,23 @@ function setup() {
 const of = (list, t) => list.filter((f) => f.t === t);
 const nearlyLanded = async (relay) => relay.store.put("bond", { ...(await relay.loadBond()), fuel: 100, pos: 98 });
 
-test("messages fuel the rocket and devices get bond snapshots", async () => {
+test("only his messages move the rocket; Papá's messages and listens don't", async () => {
   const { relay, inbox, plug } = setup();
   await plug("papa"); await plug("hijo");
-  const before = (await relay.bondStatus()).fuel;
-  await relay.voiceUploaded("papa", { id: "v1", ms: 3000 });
-  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen" }));
-  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen" }));  // duplicate: counted once
-  assert.equal((await relay.bondStatus()).fuel, before + BOND.POINTS.voice + BOND.POINTS.listen);
+  const start = await relay.bondStatus();
+  await relay.voiceUploaded("papa", { id: "v1", ms: 3000 });                   // Papá's device
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen" }));  // he listens
+  assert.ok((await relay.phoneSend({ text: "hola" })).id);                     // Papá's phone
+  let st = await relay.bondStatus();
+  assert.equal(st.fuel, start.fuel, "Papá's note and his listen don't fuel");
+  assert.equal(st.pos, start.pos, "and don't move the rocket");
+
+  await relay.voiceUploaded("hijo", { id: "v2", ms: 3000 });                   // his note
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "v2", state: "seen" }));  // Papá listens
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "v2", state: "seen" }));
+  st = await relay.bondStatus();
+  assert.equal(st.fuel, start.fuel + BOND.POINTS.voice, "his note counts, once; Papá's listen doesn't");
+  assert.ok(st.pos > start.pos, "his note moves the rocket");
   assert.ok(of(inbox.hijo, "bond").length >= 2 && of(inbox.papa, "bond").length >= 2);
 });
 

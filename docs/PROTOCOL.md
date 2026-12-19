@@ -59,9 +59,9 @@ All need `Authorization: Bearer <token>`.
 
 ## The rocket (relay/src/bond.js)
 
-Fuel is the shared connection level (6–100). Voice notes (+10), listens (+5), text (+4) and hearts (+2, at most 4 a day) from either side add fuel, up to 20 a day; it fades about 9 a day. Every hour the rocket advances in proportion to fuel; a full tank makes a trip in 5 days. Landing unlocks one coupon, at most one per Monday–Sunday week (Bogotá time); a rocket that lands after that week's gift waits on the pad until Monday. The rocket never moves backwards and coupons are never taken away. Visit mode stops the fading; pause freezes everything.
+Only messages the son's device sends (from = `hijo`, decided by the relay from the device token) move the rocket: voice notes (+10), texts (+4) and hearts (+2, one counts a day), up to 20 points a day. Papá's messages (device or phone) and listens on either side don't count. A trip is 100 points; landing unlocks one coupon, at most one per Monday–Sunday week (Bogotá time), and a rocket that lands after that week's gift waits on the pad until Monday. Time, silence and visits never move it, it never moves backwards, and coupons are only removed by Papá. `fuel` is a display meter that fills with the same points and fades about 9 a day; visit mode holds it, pause freezes everything.
 
-Simulated over a year: talking daily or 4 days a week gives the weekly gift; 3 days a week, one every ~2.4 weeks; 2 days, one every ~5 weeks; one message a week, every ~10 weeks; total silence still drifts to one every ~3 months.
+Simulated over a year: two of his notes a day gives the weekly gift; one a day, one every ~1.4 weeks; 3 days a week, ~1.7 weeks; 2 days, ~2.6 weeks; one note a week, ~10 weeks; silence, never.
 
 ## Live calls
 
