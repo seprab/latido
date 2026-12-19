@@ -8,7 +8,7 @@ Every frame is one flat JSON object (no nested objects or arrays, integers only)
 |---|---|---|
 | `msg` | device ↔ device via relay | `id`, `from`, `to`, `kind`, plus `lvl` (heart 1–3), `txt` (text, ≤160 bytes) or `blob` + `ms` + optional `src: "tts"` (voice), `ts` (set by relay) |
 | `ack` | both ways | `id`, `state`: `relayed` (relay stored it) → `delivered` (device has it) → `seen` (opened/played) |
-| `presence` | relay → device | `role`, `online`, optional `seen` (last-seen Unix time) |
+| `presence` | relay → device | `role`, `online`, optional `seen` (last-seen Unix time). Papá is online while his Core2 or the phone app (open on screen) is connected |
 | `hello` | device → relay | `from`, optional `fw` |
 | `cfg` | relay → device | `ai` (AI on/off), optional `ai_name`, optional `bond` (rocket on/off) |
 | `wifi` | relay → device | `ssid` (≤32 bytes), `pass` (≤64 bytes) |
@@ -21,7 +21,7 @@ Voice messages can't be sent over the socket: a device or the phone uploads the 
 
 **Live call audio** travels as binary WebSocket frames: `'V'`, flags, seq (u16 LE), predictor (i16 LE), index (u8), 0, sample count (u16 LE), then 4-bit IMA ADPCM codes. Each chunk is 40 ms (640 samples at 16 kHz, 330 bytes) and carries the codec state it starts from, so chunks join without clicks. The relay forwards a chunk only from the side currently holding the floor. `shared/adpcm-golden.json` holds a golden chunk stream checked by the C++, JS and Python encoders.
 
-Papá's phone app opens the same socket for calls. Browsers can't set headers on a WebSocket, so it authenticates with the subprotocol list `["latido", TOKEN_PHONE]`; the relay answers with subprotocol `latido`.
+Papá's phone app opens the same socket while the page is on screen, so his son's device shows Papá online (and "last seen" once the page is hidden or closed); it also carries calls when they're on. Listening to a note in the app sends his device the same `seen` ack as listening on the Core2 (`POST /inbox/<id>/seen`). Browsers can't set headers on a WebSocket, so it authenticates with the subprotocol list `["latido", TOKEN_PHONE]`; the relay answers with subprotocol `latido`.
 
 The plain text frame `ping` is answered with `pong` by Cloudflare without waking the Durable Object.
 

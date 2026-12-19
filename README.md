@@ -108,6 +108,8 @@ Open `https://latido.ponderly.co/app` on your iPhone, paste `TOKEN_PHONE` once, 
 - **Cohete:** rocket status, visit/pause, his coupon requests, next gift, the gift pool.
 - **Wi-Fi:** send a network to his device.
 
+While the app is open on screen, his device shows you online (the dot next to PAPÁ), even with your Core2 off; once you close it or switch away, he sees you offline with your last-seen time.
+
 ## 3. Flash the devices
 
 ```bash

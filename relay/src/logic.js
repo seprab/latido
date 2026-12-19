@@ -389,13 +389,20 @@ export class RelayCore {
     return { v: 1, t: "cfg", ai: !!s.ai_enabled, ai_name: s.ai_name, bond: !!b.enabled };
   }
 
+  // Who his device shows as online. Papá counts as online while his Core2 or the
+  // phone app (the web page, while it's open) is connected.
+  present(role) {
+    return this.transport.isOnline(role) || (role === "papa" && this.transport.isOnline("phone"));
+  }
+
   async connect(role) {
+    if (role === "phone") return this.phoneConnected();
     // A new socket means the old one is gone, even if its close event hasn't
     // arrived yet (or never will): the device already dropped any call locally.
     await this.endpointClosed(role);
     const peer = peerOf(role);
     const peerSeen = (await this.store.get(`seen:${peer}`)) || 0;
-    const presence = { v: 1, t: "presence", role: peer, online: this.transport.isOnline(peer) };
+    const presence = { v: 1, t: "presence", role: peer, online: this.present(peer) };
     if (peerSeen) presence.seen = peerSeen;
     this.transport.send(role, JSON.stringify(presence));
     this.transport.send(role, JSON.stringify(await this.cfgFrame()));
@@ -418,11 +425,31 @@ export class RelayCore {
 
   async disconnect(role) {
     await this.endpointClosed(role);
-    if (role === "phone") return;
+    if (role === "phone") return this.papaGone("phone");
+    if (role === "papa") return this.papaGone("papa");
+    await this.wentOffline(role);
+    this.log(`${role} disconnected`);
+  }
+
+  // Papá's phone app opened its socket: the web page is open, so his device shows Papá
+  // online (unless the Core2 already does).
+  async phoneConnected() {
+    await this.endpointClosed("phone");
+    if (!this.transport.isOnline("papa")) this.transport.send("hijo", JSON.stringify({ v: 1, t: "presence", role: "papa", online: true }));
+    this.log("phone connected");
+  }
+
+  // Papá's Core2 or phone app closed: he's offline only when neither is still connected.
+  async papaGone(ep) {
+    const other = ep === "phone" ? "papa" : "phone";
+    if (!this.transport.isOnline(other)) await this.wentOffline("papa");
+    this.log(`${ep} disconnected`);
+  }
+
+  async wentOffline(role) {
     const seen = this.nowSec();
     await this.store.put(`seen:${role}`, seen);
     this.transport.send(peerOf(role), JSON.stringify({ v: 1, t: "presence", role, online: false, seen }));
-    this.log(`${role} disconnected`);
   }
 
   // Common path for every message, whichever way it arrived.
@@ -444,7 +471,8 @@ export class RelayCore {
 
   // A text frame arrived on `role`'s socket.
   async receive(role, text) {
-    if (role === "phone") {  // Papá's phone app connects only for calls
+    if (role === "phone") {  // Papá's phone app: calls, and keeping Papá online while it's open
+      if (text === "ping") { this.transport.send("phone", "pong"); return { ok: true }; }
       const d = decode(text);
       if (d.error || d.frame.t !== "call") return { error: d.error || "phone sockets only carry calls" };
       return this.receiveCall("phone", d.frame);
@@ -702,7 +730,8 @@ export class RelayCore {
     const out = { settings: await this.settings() };
     for (const role of ROLES) {
       out[role] = {
-        online: this.transport.isOnline(role),
+        online: this.present(role),
+        ...(role === "papa" ? { device_online: this.transport.isOnline("papa"), app_open: this.transport.isOnline("phone") } : {}),
         last_seen: (await this.store.get(`seen:${role}`)) || null,
         fw: (await this.store.get(`fw:${role}`)) || null,
         queued: (await this.store.list(`q:${role}:`)).length,

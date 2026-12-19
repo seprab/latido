@@ -35,7 +35,7 @@ const queue = [];
 let now = 1000;
 const heard = { papa: [], hijo: [] };
 const relay = new RelayCore({ store: new MemoryStore(), transport: {
-  send(role, text) { if (!online[role]) return false; queue.push(() => apps[role].onFrame(text, now)); return true; },
+  send(role, text) { if (!online[role]) return false; if (apps[role]) queue.push(() => apps[role].onFrame(text, now)); return true; },
   sendBinary(role, bytes) { if (!online[role]) return false; heard[role].push(bytes); return true; },
   isOnline: (r) => !!online[r] } });
 const uploads = [];
@@ -68,6 +68,33 @@ apps.papa.onTouch("Up", 10, 10, now); await pump();
 ok(apps.papa.vm.screen === "Player", "tapping plays it");
 ok(apps.hijo.vm.lastSend.state === S.Seen && apps.hijo.vm.toast === "¡Lo escuchó!", "son sees ¡Lo escuchó!");
 apps.papa.onPlayDone(true, now);
+
+// Papá listens to the next one on the web page instead of the Core2.
+const bondBefore = await relay.store.get("bond");  // this extra note would use up today's rocket points
+now += 10000;
+apps.hijo.onTouch("Down", L.btnX, L.btnY, now); now += 3000; apps.hijo.onTouch("Up", L.btnX, L.btnY, now);
+await pump();
+const up2 = uploads.shift();
+await relay.voiceUploaded("hijo", { id: up2.id, ms: 3000 });
+apps.hijo.onUploadDone(up2.id, true, now);
+await pump();
+ok(apps.hijo.vm.lastSend.id === up2.id && apps.hijo.vm.lastSend.state === S.Delivered, "second note delivered to Papá's Core2");
+now += 60000;
+await relay.phoneSeen(up2.id); await pump();
+ok(apps.hijo.vm.lastSend.state === S.Seen && apps.hijo.vm.toast === "¡Lo escuchó!", "listening on the web page: son sees ¡Lo escuchó!");
+apps.papa.onTouch("Up", 10, 10, now); await pump(); apps.papa.onPlayDone(true, now); await pump();
+await relay.store.put("bond", bondBefore);
+
+// With the Core2 off, the open web page shows Papá online on his device.
+online.papa = false; apps.papa.onConnection(false, now); await relay.disconnect("papa"); await pump();
+ok(!apps.hijo.vm.peerOnline, "Core2 off: Papá offline");
+online.phone = true; await relay.connect("phone"); await pump();
+ok(apps.hijo.vm.peerOnline, "web page open: Papá online on his device");
+now += 5000;
+online.phone = false; await relay.disconnect("phone"); await pump();
+ok(!apps.hijo.vm.peerOnline && apps.hijo.vm.peerSeen > 0, "web page closed: offline with a last-seen time");
+online.papa = true; await relay.connect("papa"); apps.papa.onConnection(true, now); await pump();
+ok(apps.hijo.vm.peerOnline, "Core2 back: online again");
 
 // Kill switch from the phone closes Chispa on his device.
 apps.hijo.onButton("C", now);
