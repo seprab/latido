@@ -160,7 +160,7 @@ test("phone: text and hearts; bad input rejected", async () => {
   assert.ok(msgs(inbox.hijo).every((f) => f.from === "papa"));
 });
 
-test("phone Buzón: his messages listed, listening there tells his device and fuels once", async () => {
+test("phone Buzón: his messages listed, listening there tells his device (the rocket moves only on his sends)", async () => {
   const { relay, inbox, plug, advance } = setup();
   await plug("hijo");
   await relay.voiceUploaded("hijo", { id: "v1", ms: 4200 });
@@ -178,10 +178,10 @@ test("phone Buzón: his messages listed, listening there tells his device and fu
   const seen = inbox.hijo.filter((f) => f.t === "ack" && f.id === "v1" && f.state === "seen");
   assert.equal(seen.length, 1, "his device shows it was heard");
   const after = (await relay.bondStatus()).fuel;
-  assert.ok(after > fuel, "listening counts");
+  assert.equal(after, fuel, "listening doesn't move the rocket");
   await plug("papa");
   await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen", from: "papa", to: "hijo" }));
-  assert.equal((await relay.bondStatus()).fuel, after, "the device hearing it later doesn't count twice");
+  assert.equal((await relay.bondStatus()).fuel, after, "the device hearing it later doesn't count either");
   assert.ok((await relay.phoneSeen("nope")).error);
 
   // The audio goes 48 h after Papá's device received it; so does the entry. Hearts go after 48 h.

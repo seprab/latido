@@ -1,7 +1,8 @@
 // The shared "rocket" between Montréal and Bogotá.
 //
-// The rocket only moves when you two use the devices: every voice note, listen,
-// text or heart pushes it forward by its points (capped per day). Time alone,
+// The rocket only moves on his messages: every voice note, text or heart he sends
+// pushes it forward by its points (capped per day). Papá's messages and listens
+// don't count (the relay decides, see RelayCore.deliverMsg). Time alone,
 // silence, visits and pauses never move it. Landing in the other city unlocks a
 // coupon, at most one per week (Monday-Sunday, Bogotá time); a rocket that lands
 // when this week's coupon is already taken waits on the pad until Monday.

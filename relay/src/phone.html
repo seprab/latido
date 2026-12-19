@@ -511,7 +511,7 @@ async function loadBond() {
   const s = await (await api("/bond")).json();
   $("#fuelBar").style.width = `${s.fuel}%`;
   $("#tripBar").style.width = `${s.pos / 10}%`;
-  const left = s.points_to_go == null ? "Cohete en pausa." : `Faltan ${s.points_to_go} puntos para el próximo regalo (unas ${Math.ceil(s.points_to_go / 15)} notas de voz escuchadas).`;
+  const left = s.points_to_go == null ? "Cohete en pausa." : `Faltan ${s.points_to_go} puntos para el próximo regalo (unas ${Math.ceil(s.points_to_go / 10)} notas de voz suyas).`;
   $("#bondInfo").textContent = s.waiting ? `Ya llegó: abre el lunes. Lleva ${s.gifts} en total.` : `${left} Lleva ${s.gifts} en total.`;
   document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
   $("#bondOn").checked = s.enabled;
