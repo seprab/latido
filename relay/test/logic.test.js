@@ -216,6 +216,26 @@ test("listening on the web page tells his device, like listening on the Core2", 
   assert.ok(ofType(inbox.hijo, "ack").some((f) => f.id === "n3" && f.state === "seen"));
 });
 
+test("listening on the web page marks it heard on Papá's Core2 too", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("hijo");
+  await relay.voiceUploaded("hijo", { id: "n1", ms: 3000 });  // Core2 off
+  await relay.phoneSeen("n1");
+  await plug("papa");
+  const order = inbox.papa.filter((f) => f.id === "n1").map((f) => `${f.t}:${f.state || f.kind}`);
+  assert.deepEqual(order, ["msg:voice", "ack:seen"], "the message first, then that it was heard");
+  const heard = inbox.papa.find((f) => f.t === "ack" && f.id === "n1");
+  assert.deepEqual(heard, { v: 1, t: "ack", id: "n1", state: "seen", from: "papa", to: "papa" });
+  assert.equal(decode(JSON.stringify(heard)).error, undefined, "a valid frame");
+
+  // Core2 on: told right away; nothing stays queued.
+  await relay.voiceUploaded("hijo", { id: "n2", ms: 3000 });
+  inbox.papa.length = 0;
+  await relay.phoneSeen("n2");
+  assert.ok(inbox.papa.some((f) => f.t === "ack" && f.id === "n2" && f.to === "papa"));
+  assert.equal((await relay.store.list("q:papa:ack.")).length, 0);
+});
+
 test("phone: text and hearts; bad input rejected", async () => {
   const { relay, inbox, plug } = setup();
   await plug("hijo");

@@ -103,7 +103,7 @@ Open `https://latido.ponderly.co/app` on your iPhone, paste `TOKEN_PHONE` once, 
 
 - **Voz:** hold to record, listen, send; or send a heart.
 - **Llamar:** call his device, or answer when he calls; hold to talk. Keep the page open to hear him ring.
-- **Buzón:** his voice notes, hearts and texts from the last days (a number on the tab when there are new ones); listening here tells his device you heard it, like your Core2 does.
+- **Buzón:** his voice notes, hearts and texts from the last days (a number on the tab when there are new ones); listening here tells his device you heard it, like your Core2 does, and your Core2 (firmware 0.9.3+) stops showing it as new.
 - **IA:** kill switch, name, daily limit, hours, and the question log.
 - **Cohete:** rocket status, visit/pause, his coupon requests, next gift, the gift pool.
 - **Wi-Fi:** send a network to his device.

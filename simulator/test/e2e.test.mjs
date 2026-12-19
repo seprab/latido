@@ -70,7 +70,7 @@ ok(apps.hijo.vm.lastSend.state === S.Seen && apps.hijo.vm.toast === "¡Lo escuch
 apps.papa.onPlayDone(true, now);
 
 // Papá listens to the next one on the web page instead of the Core2.
-const bondBefore = await relay.store.get("bond");  // this extra note would use up today's rocket points
+const bondBefore = await relay.store.get("bond");  // these extra notes would use up today's rocket points
 now += 10000;
 apps.hijo.onTouch("Down", L.btnX, L.btnY, now); now += 3000; apps.hijo.onTouch("Up", L.btnX, L.btnY, now);
 await pump();
@@ -83,7 +83,6 @@ now += 60000;
 await relay.phoneSeen(up2.id); await pump();
 ok(apps.hijo.vm.lastSend.state === S.Seen && apps.hijo.vm.toast === "¡Lo escuchó!", "listening on the web page: son sees ¡Lo escuchó!");
 apps.papa.onTouch("Up", 10, 10, now); await pump(); apps.papa.onPlayDone(true, now); await pump();
-await relay.store.put("bond", bondBefore);
 
 // With the Core2 off, the open web page shows Papá online on his device.
 online.papa = false; apps.papa.onConnection(false, now); await relay.disconnect("papa"); await pump();
@@ -93,8 +92,19 @@ ok(apps.hijo.vm.peerOnline, "web page open: Papá online on his device");
 now += 5000;
 online.phone = false; await relay.disconnect("phone"); await pump();
 ok(!apps.hijo.vm.peerOnline && apps.hijo.vm.peerSeen > 0, "web page closed: offline with a last-seen time");
+// A note heard on the web page while the Core2 was off arrives there already heard.
+apps.hijo.onTouch("Down", L.btnX, L.btnY, now); now += 3000; apps.hijo.onTouch("Up", L.btnX, L.btnY, now);
+await pump();
+const up3 = uploads.shift();
+await relay.voiceUploaded("hijo", { id: up3.id, ms: 3000 });
+apps.hijo.onUploadDone(up3.id, true, now);
+await pump();
+await relay.phoneSeen(up3.id); await pump();
 online.papa = true; await relay.connect("papa"); apps.papa.onConnection(true, now); await pump();
 ok(apps.hijo.vm.peerOnline, "Core2 back: online again");
+ok(apps.papa.inbox[0].id === up3.id && apps.papa.inbox[0].seen && apps.papa.unread() === 0, "the note heard on the web isn't new on Papá's Core2");
+ok(apps.papa.vm.screen === "Home", "and it doesn't take over his screen");
+await relay.store.put("bond", bondBefore);
 
 // Kill switch from the phone closes Chispa on his device.
 apps.hijo.onButton("C", now);

@@ -346,6 +346,7 @@ class App {
   void handleMsg(const Frame& f, uint32_t now);
   void handleAck(const Frame& f, uint32_t now);
   void markSeen(int index, uint32_t now);
+  void heardElsewhere(const std::string& id, uint32_t now);
   void expireInbox();
   void endDemo();
   void openItem(int index, uint32_t now);
