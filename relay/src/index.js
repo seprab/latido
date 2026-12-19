@@ -228,8 +228,7 @@ export class Pair {
           try { old.close(4000, "replaced by a newer connection"); } catch {}
         }
         this.ctx.acceptWebSocket(server, [role]);
-        if (role !== "phone") await this.core.connect(role);  // the phone app only uses its socket for calls
-        else await this.core.endpointClosed("phone");
+        await this.core.connect(role);  // the phone app's socket is for calls and for showing Papá online
         const proto = (request.headers.get("sec-websocket-protocol") || "").startsWith("latido");
         return new Response(null, { status: 101, webSocket: client, headers: proto ? { "Sec-WebSocket-Protocol": "latido" } : {} });
       }

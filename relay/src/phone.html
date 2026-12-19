@@ -595,15 +595,44 @@ function callUi() {
 
 // Live calls are switched off (voice notes cover it); the code stays for now.
 const CALLS_ENABLED = false;
+// The socket stays open while this page is on screen: his device shows Papá online then,
+// and "last seen" once the page is hidden or closed. It also carries calls when they're on.
+let pingTimer = null, retryTimer = null;
+const pageShown = () => document.visibilityState === "visible";
 function connectCallSocket() {
-  if (!CALLS_ENABLED) return;
-  if (!token || (call.ws && call.ws.readyState <= 1)) return;
+  clearTimeout(retryTimer);
+  if (!token || !pageShown() || (call.ws && call.ws.readyState <= 1)) return;
   const ws = new WebSocket(`wss://${location.host}/ws`, ["latido", token]);
   ws.binaryType = "arraybuffer";
-  ws.onmessage = (e) => (typeof e.data === "string" ? onCallFrame(JSON.parse(e.data)) : onCallAudio(new Uint8Array(e.data)));
-  ws.onclose = () => { if (call.state !== "idle") endLocal("Se cortó la llamada"); setTimeout(connectCallSocket, 3000); };
+  ws.onopen = () => { clearInterval(pingTimer); pingTimer = setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000); };
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") { if (CALLS_ENABLED) onCallAudio(new Uint8Array(e.data)); return; }
+    if (e.data === "pong" || !CALLS_ENABLED) return;
+    try { onCallFrame(JSON.parse(e.data)); } catch {}
+  };
+  ws.onclose = (e) => {
+    if (call.ws !== ws) return;
+    clearInterval(pingTimer);
+    call.ws = null;
+    if (call.state !== "idle") endLocal("Se cortó la llamada");
+    // 4000: this page was opened somewhere else (another tab or phone); don't fight over
+    // the connection, take it back when this page is shown or tapped again.
+    if (e.code !== 4000 && pageShown()) retryTimer = setTimeout(connectCallSocket, 3000);
+  };
   call.ws = ws;
 }
+function closeCallSocket() {
+  clearTimeout(retryTimer);
+  if (call.state !== "idle" || !call.ws) return;  // a call keeps it open
+  const ws = call.ws;
+  call.ws = null;
+  clearInterval(pingTimer);
+  try { ws.close(1000, "page hidden"); } catch {}
+}
+document.addEventListener("visibilitychange", () => (pageShown() ? connectCallSocket() : closeCallSocket()));
+window.addEventListener("pagehide", closeCallSocket);
+window.addEventListener("pageshow", connectCallSocket);
+window.addEventListener("focus", connectCallSocket);
 const sendCall = (action, extra = {}) => call.ws && call.ws.readyState === 1 && call.ws.send(JSON.stringify({ v: 1, t: "call", id: call.id, action, from: "papa", ...extra }));
 
 function ringTone(on) {

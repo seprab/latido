@@ -11,8 +11,8 @@ const fixtures = shared("protocol-fixtures.json");
 const golden = shared("adpcm-golden.json");
 
 function setup({ startMs = Date.UTC(2026, 10, 20, 15, 0) } = {}) {  // 10:00 in Bogotá
-  const online = { papa: false, hijo: false };
-  const inbox = { papa: [], hijo: [] };
+  const online = { papa: false, hijo: false, phone: false };
+  const inbox = { papa: [], hijo: [], phone: [] };
   const transport = {
     send(role, text) {
       if (!online[role]) return false;
@@ -148,6 +148,72 @@ test("presence and AI config are sent on connect", async () => {
   advance(60_000);
   await unplug("papa");
   assert.equal(inbox.hijo.at(-1).online, false);
+});
+
+test("the open web page shows Papá online on his device", async () => {
+  const { relay, inbox, plug, unplug, advance } = setup();
+  const papaPresence = () => ofType(inbox.hijo, "presence").filter((f) => f.role === "papa");
+  await plug("hijo");
+  assert.equal(papaPresence().at(-1).online, false, "nobody on Papá's side yet");
+  await plug("phone");
+  assert.equal(papaPresence().at(-1).online, true, "page opened: online");
+  assert.deepEqual([(await relay.status()).papa.online, (await relay.status()).papa.app_open], [true, true]);
+
+  // His device reconnecting while the page is open still sees Papá online.
+  await unplug("hijo"); inbox.hijo.length = 0; await plug("hijo");
+  assert.equal(papaPresence().at(-1).online, true);
+
+  // The Core2 coming and going while the page is open doesn't flip him offline.
+  await plug("papa");
+  advance(30_000);
+  await unplug("papa");
+  assert.equal(papaPresence().at(-1).online, true, "page still open");
+
+  // Closing the page: offline, with a last-seen time.
+  advance(30_000);
+  await unplug("phone");
+  const off = papaPresence().at(-1);
+  assert.equal(off.online, false);
+  assert.equal(off.seen, Math.floor(relay.now() / 1000));
+  assert.equal((await relay.status()).papa.last_seen, off.seen);
+
+  // Page closes while the Core2 is still on: stays online until the Core2 goes too.
+  await plug("phone"); await plug("papa");
+  const n = papaPresence().length;
+  await unplug("phone");
+  assert.equal(papaPresence().length, n, "no offline frame while the Core2 is connected");
+  await unplug("papa");
+  assert.equal(papaPresence().at(-1).online, false);
+});
+
+test("the phone socket answers ping and still rejects non-call frames", async () => {
+  const { relay, inbox, plug } = setup();
+  await plug("phone");
+  assert.deepEqual(await relay.receive("phone", "ping"), { ok: true });
+  assert.equal(inbox.phone.at(-1), "pong");
+  assert.ok((await relay.receive("phone", heart("x1"))).error);
+});
+
+test("listening on the web page tells his device, like listening on the Core2", async () => {
+  const { relay, inbox, plug, unplug } = setup();
+  await plug("hijo"); await plug("papa");
+  await relay.voiceUploaded("hijo", { id: "n1", ms: 3000 });
+  await relay.voiceUploaded("hijo", { id: "n2", ms: 3000 });
+  // From the Core2:
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "n1", from: "papa", to: "hijo", state: "seen" }));
+  const fromDevice = ofType(inbox.hijo, "ack").find((f) => f.id === "n1" && f.state === "seen");
+  // From the web page (POST /inbox/n2/seen):
+  assert.deepEqual(await relay.phoneSeen("n2"), { ok: true });
+  const fromWeb = ofType(inbox.hijo, "ack").find((f) => f.id === "n2" && f.state === "seen");
+  assert.deepEqual({ ...fromWeb, id: "n1" }, fromDevice, "same frame either way");
+  assert.equal((await relay.phoneInbox()).find((e) => e.id === "n2").heard, true);
+
+  // His device offline: the ack waits and arrives when he's back.
+  await relay.voiceUploaded("hijo", { id: "n3", ms: 3000 });
+  await unplug("hijo"); inbox.hijo.length = 0;
+  await relay.phoneSeen("n3");
+  await plug("hijo");
+  assert.ok(ofType(inbox.hijo, "ack").some((f) => f.id === "n3" && f.state === "seen"));
 });
 
 test("phone: text and hearts; bad input rejected", async () => {
