@@ -761,6 +761,10 @@ void App::handleMsg(const Frame& f, uint32_t now) {
 }
 
 void App::handleAck(const Frame& f, uint32_t now) {
+  if (f.state == AckState::Seen && f.from == cfg_.role) {  // heard on Papá's phone app
+    heardElsewhere(f.id, now);
+    return;
+  }
   for (size_t i = outbox_.size(); i-- > 0;) {
     if (!outbox_[i].isAck && outbox_[i].id == f.id) outbox_.erase(outbox_.begin() + static_cast<long>(i));
   }
@@ -775,6 +779,19 @@ void App::markSeen(int index, uint32_t now) {
   queueAck(m.id, m.from, AckState::Seen);
   flushOutbox(now);
   emit(EffectType::Persist);
+}
+
+// The relay says this message was already heard on another of our endpoints (Papá's phone
+// app): it stops counting as new here. No ack goes back (the other side already has it).
+void App::heardElsewhere(const std::string& id, uint32_t now) {
+  for (auto& m : inbox_) {
+    if (m.id != id || m.seen) continue;
+    m.seen = true;
+    emit(EffectType::Persist);
+    // Its "new message" screen has nothing left to announce.
+    if (vm_.screen == Screen::Incoming && !inbox_.empty() && inbox_.front().id == id) go(Screen::Home, now);
+    return;
+  }
 }
 
 void App::openItem(int index, uint32_t now) {

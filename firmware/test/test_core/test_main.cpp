@@ -432,6 +432,41 @@ void test_inbox_lists_and_plays_older_notes() {
   TEST_ASSERT_TRUE(has(drain(app), EffectType::StopPlay));
 }
 
+// Papá heard it on the phone app: the relay sends his Core2 a "seen" ack from its own role.
+void test_heard_on_phone_app_clears_new_message() {
+  AppConfig c;
+  c.role = Role::Papa;
+  App app(c, 21);
+  app.onConnection(true, 0);
+  drain(app);
+  Frame f;
+  f.type = FrameType::Msg;
+  f.id = "h1";
+  f.from = Role::Hijo;
+  f.to = Role::Papa;
+  f.kind = Kind::Voice;
+  f.blob = "h1";
+  f.ms = 3000;
+  f.ts = 1761400000;
+  app.onFrame(encodeFrame(f), 100);
+  drain(app);
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Incoming);
+  TEST_ASSERT_EQUAL_INT(1, app.unread());
+
+  const char* heard = "{\"v\":1,\"t\":\"ack\",\"id\":\"h1\",\"state\":\"seen\",\"from\":\"papa\",\"to\":\"papa\"}";
+  app.onFrame(heard, 200);
+  auto fx = drain(app);
+  TEST_ASSERT_EQUAL_INT(0, app.unread());
+  TEST_ASSERT_TRUE(app.view().screen == Screen::Home);  // nothing left to announce
+  TEST_ASSERT_TRUE(has(fx, EffectType::Persist));
+  TEST_ASSERT_TRUE(sentFrames(fx).empty());            // no ack goes back
+
+  app.onFrame(heard, 300);  // again: nothing to do
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::Persist));
+  app.onFrame("{\"v\":1,\"t\":\"ack\",\"id\":\"zz\",\"state\":\"seen\",\"from\":\"papa\",\"to\":\"papa\"}", 400);
+  TEST_ASSERT_FALSE(has(drain(app), EffectType::Persist));
+}
+
 void test_incoming_during_recording_does_not_interrupt() {
   App app = makeApp(8);
   app.onTouch(Touch::Down, kBtnX, kBtnY, 0);
@@ -1682,6 +1717,7 @@ int main(int, char**) {
   RUN_TEST(test_any_button_cancels_recording);
   RUN_TEST(test_failed_upload_waits_for_retry);
   RUN_TEST(test_incoming_voice_prefetches_and_plays_on_tap);
+  RUN_TEST(test_heard_on_phone_app_clears_new_message);
   RUN_TEST(test_inbox_lists_and_plays_older_notes);
   RUN_TEST(test_incoming_during_recording_does_not_interrupt);
   RUN_TEST(test_duplicate_delivery_is_not_shown_twice);

@@ -598,8 +598,16 @@ class App {
     this.emit("Chime", "Incoming");
   }
   handleAck(f, now) {
+    if (f.state === "seen" && f.from === this.cfg.role) return this.heardElsewhere(f.id, now);  // heard on Papá's phone app
     this.outbox = this.outbox.filter((o) => o.isAck || o.id !== f.id);
     if (this.vm.lastSend.id === f.id) this.upgradeSend(ACK_STATE[f.state], now);
+  }
+  heardElsewhere(id, now) {
+    const m = this.inbox.find((x) => x.id === id);
+    if (!m || m.seen) return;
+    m.seen = true;
+    this.emit("Persist");
+    if (this.vm.screen === "Incoming" && this.inbox[0] && this.inbox[0].id === id) this.go("Home", now);
   }
   markSeen(i, now) {
     const m = this.inbox[i];

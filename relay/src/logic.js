@@ -550,7 +550,11 @@ export class RelayCore {
   async phoneSeen(id) {
     const box = await this.phoneInbox();
     if (!box.some((e) => e.id === id)) return { error: "unknown message" };
-    return this.markSeen("papa", id);
+    const r = await this.markSeen("papa", id);
+    // Papá's Core2 too, so it stops showing the message as new. Queued after the message
+    // itself if the Core2 hasn't received it yet. Firmware before 0.9.3 ignores it.
+    await this.enqueue("papa", `ack.${id}.heard`, { v: 1, t: "ack", id, state: "seen", from: "papa", to: "papa" });
+    return r;
   }
 
   async prunePhoneInbox(deletedBlobs) {

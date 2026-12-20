@@ -7,7 +7,7 @@ Every frame is one flat JSON object (no nested objects or arrays, integers only)
 | `t` | direction | fields |
 |---|---|---|
 | `msg` | device ↔ device via relay | `id`, `from`, `to`, `kind`, plus `lvl` (heart 1–3), `txt` (text, ≤160 bytes) or `blob` + `ms` + optional `src: "tts"` (voice), `ts` (set by relay) |
-| `ack` | both ways | `id`, `state`: `relayed` (relay stored it) → `delivered` (device has it) → `seen` (opened/played) |
+| `ack` | both ways | `id`, `state`: `relayed` (relay stored it) → `delivered` (device has it) → `seen` (opened/played). A `seen` ack whose `from` is the receiving device's own role (relay → Papá's Core2) means Papá already heard that message in the phone app: the Core2 stops showing it as new and sends nothing back (firmware 0.9.3+; older firmware ignores it) |
 | `presence` | relay → device | `role`, `online`, optional `seen` (last-seen Unix time). Papá is online while his Core2 or the phone app (open on screen) is connected |
 | `hello` | device → relay | `from`, optional `fw` |
 | `cfg` | relay → device | `ai` (AI on/off), optional `ai_name`, optional `bond` (rocket on/off) |
