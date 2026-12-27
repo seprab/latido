@@ -1,26 +1,25 @@
 # Latido: context for Claude Code
 
-This project was designed and written in a claude.ai chat with Sergio (the owner).
-This file carries that context over. Read it before doing anything.
+This project was designed and written with Claude. This file carries that context
+over. Read it before doing anything.
 
 ## Who and why
 
-Sergio lives in Montréal; his 8-year-old son lives in Bogotá. Latido is a pair of
-M5Stack Core2 devices (one each) so they can stay in touch: voice notes, live
-walk-talkie calls, a shared "rocket" that unlocks real-life gift coupons, and
-"Chispa", a kid-safe spoken AI. Sergio is a C++/C#/Python engineer; be direct
-and technical with him. Device UI text is Spanish; code and comments are English.
+Latido is a pair of M5Stack Core2 devices, one for a dad (Papá) and one for his son
+in another city, so they can stay in touch: voice notes, a shared "rocket" that
+unlocks real-life gift coupons, and "Chispa", a kid-safe spoken AI. The owner is a
+C++/C#/Python engineer; be direct and technical. Device UI text is Spanish; code and
+comments are English.
 
-**Deadline:** Sergio flies to Bogotá on Nov 13, 2026 to give his son the device.
-Priority order on real hardware: (1) voice notes work end to end, (2) Wi-Fi setup
-on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
-(5) Chispa (ships switched off; Sergio enables it remotely after testing).
+Keep personal details out of the repo (it may be public): no real names, ages,
+addresses, Wi-Fi networks or tokens in code, tests, fixtures, docs or commits.
+Use placeholders such as "Nico" for the son's name.
 
 ## Where things stand
 
 - Both devices run the firmware built from this repo (`pio run -e hijo|papa`); `main.cpp`
   and `Renderer.cpp` compile cleanly against the real libraries and were tested on the
-  hardware in Bogotá (Nov 2026): home carousel, volume, Wi-Fi setup, Chispa end to end.
+  real hardware (Nov 2026): home carousel, volume, Wi-Fi setup, Chispa end to end.
 - `firmware/lib/latido_core/` is pure C++ (protocol, App state machine, ADPCM codec,
   keyboard, animation math), unit tested under ASan/UBSan (`pio test -e native`).
 - `relay/` (Cloudflare Worker + Durable Object) is deployed at latido.ponderly.co
@@ -38,11 +37,11 @@ on the device, (3) the rocket/coupons (server-side, low risk), (4) live calls,
 - Live calls are off: `AppConfig::calls` is false, rings are declined, and the call
   audio path was removed from main.cpp (call screens and tests remain in the core).
 
-## Rules that must not change without asking Sergio
+## Rules that must not change without asking the owner
 
 - Child safety for Chispa: strict Spanish kid system prompt, Llama Guard on the question
   AND the answer, fail closed (gentle redirect if a check errors), daily limit, allowed
-  hours, push-to-talk only, Q&A log visible to Sergio, remote kill switch.
+  hours, push-to-talk only, Q&A log visible to the owner, remote kill switch.
 - Rocket/coupons: moves only on messages HE sends (not Papá's, not listens; never with time, silence or visits); max one gift
   per Monday-Sunday week (Bogotá time); never goes backwards;
   coupons are only removed by Papá from the phone app (Quitar), never automatically;

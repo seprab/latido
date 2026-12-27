@@ -7,3 +7,9 @@ relay/.wrangler/
 logs/
 audio_ab/
 *.log
+# Local secrets
+.env
+.env.*
+relay/.dev.vars
+*.pem
+*.key

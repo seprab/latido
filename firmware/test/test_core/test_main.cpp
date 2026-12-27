@@ -1120,10 +1120,10 @@ void test_open_network_skips_keyboard() {
 
 void test_remote_wifi_push_is_saved() {
   App app = makeApp(18);
-  app.onFrame("{\"v\":1,\"t\":\"wifi\",\"ssid\":\"Tia Ana\",\"pass\":\"secreto\"}", 10);
+  app.onFrame("{\"v\":1,\"t\":\"wifi\",\"ssid\":\"Casa Tia\",\"pass\":\"secreto\"}", 10);
   auto fx = drain(app);
   const Effect* save = findFx(fx, EffectType::SaveWifi);
-  TEST_ASSERT_TRUE(save && save->a == "Tia Ana" && save->b == "secreto");
+  TEST_ASSERT_TRUE(save && save->a == "Casa Tia" && save->b == "secreto");
 }
 
 // ------------------------------------------------------------- Game layer & misc
@@ -1278,18 +1278,18 @@ void test_used_coupons_sort_last_and_persist() {
 void test_papa_device_celebrates_his_gift() {
   AppConfig c;
   c.role = Role::Papa;
-  c.peerName = "Mateo";
+  c.peerName = "Nico";
   App app(c, 36);
   app.onFrame("{\"v\":1,\"t\":\"bond\",\"fuel\":90,\"pos\":990,\"trips\":2,\"waiting\":false,\"mode\":\"normal\",\"gifts\":2}", 1);
   TEST_ASSERT_TRUE(app.view().toast.empty());  // first snapshot: nothing new
   app.onFrame("{\"v\":1,\"t\":\"bond\",\"fuel\":90,\"pos\":0,\"trips\":3,\"waiting\":false,\"mode\":\"normal\",\"gifts\":3}", 2);
-  TEST_ASSERT_TRUE(app.view().toast.find("Mateo") != std::string::npos);
+  TEST_ASSERT_TRUE(app.view().toast.find("Nico") != std::string::npos);
 }
 
 void test_papa_device_lists_his_coupons_read_only() {
   AppConfig c;
   c.role = Role::Papa;
-  c.peerName = "Mateo";
+  c.peerName = "Nico";
   App app(c, 38);
   app.onFrame("{\"v\":1,\"t\":\"cfg\",\"ai\":false,\"bond\":true}", 1);
   app.onFrame(couponFrame("p1", "new"), 10);
@@ -1311,7 +1311,7 @@ void test_papa_device_lists_his_coupons_read_only() {
   TEST_ASSERT_EQUAL_INT(0, static_cast<int>(app.outboxSize()));
 
   app.onFrame(couponFrame("p1", "pending"), 70);
-  TEST_ASSERT_TRUE(app.view().toast.find("Mateo quiere usar") == 0);
+  TEST_ASSERT_TRUE(app.view().toast.find("Nico quiere usar") == 0);
   app.onFrame(couponFrame("p1", "used"), 80);
   TEST_ASSERT_TRUE(app.coupon("p1")->state == CouponState::Used);
 }

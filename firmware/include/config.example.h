@@ -16,7 +16,7 @@
 #if defined(LATIDO_ROLE_PAPA)
   #define LATIDO_ROLE latido::Role::Papa
   #define LATIDO_TOKEN "paste TOKEN_PAPA here"
-  #define LATIDO_PEER_NAME "Mateo"  // your son's name, shown on your screen
+  #define LATIDO_PEER_NAME "Nico"  // your kid's name, shown on your screen (placeholder)
   #define LATIDO_TZ TZ_MONTREAL
   #define LATIDO_PEER_TZ TZ_BOGOTA
   #define LATIDO_QUIET_START (23 * 60)
