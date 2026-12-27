@@ -49,7 +49,7 @@ async function pump() {
     while (queue.length) queue.shift()();
   }
 }
-for (const role of ["papa", "hijo"]) apps[role] = new App({ role, peerName: role === "papa" ? "Mateo" : "Papá" }, role === "papa" ? 1 : 2);
+for (const role of ["papa", "hijo"]) apps[role] = new App({ role, peerName: role === "papa" ? "Nico" : "Papá" }, role === "papa" ? 1 : 2);
 for (const role of ["papa", "hijo"]) { online[role] = true; await relay.connect(role); apps[role].onConnection(true, now); }
 await pump();
 ok(apps.papa.vm.peerOnline && apps.hijo.vm.peerOnline, "both devices see each other online");

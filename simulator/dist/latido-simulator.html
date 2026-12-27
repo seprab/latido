@@ -3357,7 +3357,7 @@ class CallRx {
 
 // ---- devices
 function makeDevice(role) {
-  const app = new App({ role, peerName: role === "papa" ? "Mateo" : "Papá", quietStartMin: role === "papa" ? 23 * 60 : 20 * 60 + 30 }, role === "papa" ? 11 : 22);
+  const app = new App({ role, peerName: role === "papa" ? "Nico" : "Papá", quietStartMin: role === "papa" ? 23 * 60 : 20 * 60 + 30 }, role === "papa" ? 11 : 22);
   app.vm.battery = role === "papa" ? 100 : 76; app.vm.charging = role === "papa";
   const canvas = $(`#scr-${role}`), body = $(`#dev-${role}`);
   const dev = { role, app, canvas, body, renderer: new PixelRenderer(canvas), cache: new Map(), player: null, recognition: null, heard: "" };
@@ -3511,9 +3511,9 @@ async function runEffects(dev) {
       case "StopPlay": stopPlayback(dev); dev.callRx.reset(); break;
       case "ScanWifi":
         setTimeout(() => app.onWifiScan([
-          { ssid: "Casa Abuela", rssi: -48, secure: true }, { ssid: "Tía Ana 5G", rssi: -66, secure: true },
+          { ssid: "Casa Abuela", rssi: -48, secure: true }, { ssid: "Casa Tía 5G", rssi: -66, secure: true },
           { ssid: "Vecinos_2.4", rssi: -79, secure: true }, { ssid: "Biblioteca Libre", rssi: -71, secure: false },
-          { ssid: "TIGO-8F21", rssi: -84, secure: true }, { ssid: "Panadería", rssi: -88, secure: true },
+          { ssid: "Invitados", rssi: -84, secure: true }, { ssid: "Panadería", rssi: -88, secure: true },
         ]), 1300);
         break;
       case "JoinWifi":
