@@ -4,6 +4,8 @@
   firmware/src/PixelArt.h              palette, sprites, 5x7 font (C++)
   relay/src/generated/phone_page.js    phone web app with the ADPCM codec inlined
   simulator/dist/latido-simulator.html simulator with relay logic, codec and pixel art inlined
+  docs/simulator.html                  a copy of the simulator for the project page (GitHub Pages)
+  docs/assets/sprites/*.svg            each sprite as a crisp SVG for the project page
 
 The simulator and phone page run the exact relay/codec code the Worker runs.
 """
@@ -86,6 +88,28 @@ def art_js(palette, sprites, font, accents):
     }, ensure_ascii=False) + ";"
 
 
+def write_sprite_svgs(palette, sprites):
+    """One SVG per sprite for the project page in docs/. Each run of same-colored pixels is one rect."""
+    out_dir = ROOT / "docs" / "assets" / "sprites"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, rows in sprites.items():
+        w, h = len(rows[0]), len(rows)
+        rects = []
+        for y, row in enumerate(rows):
+            x = 0
+            while x < w:
+                k = row[x]
+                end = x
+                while end < w and row[end] == k:
+                    end += 1
+                if k != ".":
+                    rects.append(f'<rect x="{x}" y="{y}" width="{end - x}" height="1" fill="#{palette[k]}"/>')
+                x = end
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w * 8}" height="{h * 8}" '
+               f'shape-rendering="crispEdges">{"".join(rects)}</svg>\n')
+        (out_dir / f"{name}.svg").write_text(svg, encoding="utf-8")
+
+
 def main():
     palette, sprites, font, accents = parse_art()
     write_cpp(palette, sprites, font, accents)
@@ -110,7 +134,9 @@ def main():
     out = ROOT / "simulator" / "dist" / "latido-simulator.html"
     out.parent.mkdir(exist_ok=True)
     out.write_text(sim, encoding="utf-8")
-    print(f"built PixelArt.h ({len(sprites)} sprites, {len(font)} glyphs), phone_page.js, {out.name} ({out.stat().st_size // 1024} KB)")
+    (ROOT / "docs" / "simulator.html").write_text(sim, encoding="utf-8")
+    write_sprite_svgs(palette, sprites)
+    print(f"built PixelArt.h ({len(sprites)} sprites, {len(font)} glyphs), phone_page.js, {out.name}, docs/ ({out.stat().st_size // 1024} KB)")
 
 
 if __name__ == "__main__":
