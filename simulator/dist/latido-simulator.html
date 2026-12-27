@@ -102,6 +102,9 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
 .req strong { display: block; }
 .req .row input { padding: 6px 8px; }
 .theme { position: absolute; top: 18px; right: 24px; }
+.back { position: absolute; top: 18px; left: 24px; display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 12px; font-size: 14px; color: var(--ink); text-decoration: none; }
+.back:hover { border-color: var(--pink); }
+body:has(.back) header { padding-top: 64px; }
 .theme button { border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 14px; }
 @media (max-width: 960px) { .panels { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
@@ -118,7 +121,7 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
 <div class="theme"><button id="themeBtn" type="button">Tema</button></div>
 <header>
   <h1>LATIDO<span>♥</span></h1>
-  <p>Hold the big button to record a voice note, press B to call the other device (then hold to talk, like a walkie-talkie), press C to ask Chispa. The rocket at the bottom flies faster the more you two talk, and each landing unlocks a gift coupon (at most one a week). Use fast-forward to watch it.</p>
+  <p>Hold the big button to record a voice note and let go to send it. A opens the inbox, B the prizes the rocket unlocked, and C asks Chispa on his device or shows the AI usage on Papá's. The rocket at the bottom flies when he sends messages, and each landing unlocks a gift coupon (at most one a week). Use fast-forward to watch it.</p>
 </header>
 
 <main>
@@ -165,9 +168,7 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
     <h2>Your phone</h2>
     <p>The web app at <code>latido.ponderly.co/app</code>.</p>
     <div class="row"><button class="btn hold" id="phoneRec" type="button">Hold to record</button></div>
-    <label for="phoneText" class="note" style="display:block">Or type, and his device speaks it:</label>
-    <textarea id="phoneText" maxlength="400" placeholder="¡Hola campeón! ¿Cómo te fue hoy?"></textarea>
-    <div class="row"><button class="btn ghost" id="phoneTts" type="button">Send as voice</button><button class="btn ghost" id="phoneHeart" type="button">Send a heart</button></div>
+    <div class="row"><button class="btn ghost" id="phoneHeart" type="button">Send a heart</button></div>
     <div class="note" id="phoneMsg" aria-live="polite"></div>
     <h2 style="margin-top:16px">Rocket &amp; gifts</h2>
     <div class="note" id="bondStatus" aria-live="polite"></div>
@@ -1800,7 +1801,7 @@ const ACK_STATE = { relayed: S.Relayed, delivered: S.Delivered, seen: S.Seen };
 
 class App {
   constructor(cfg, seed) {
-    this.cfg = { quietStartMin: 20 * 60 + 30, quietEndMin: 6 * 60 + 30, incomingTimeoutMs: 60000, retryMs: 10000, dimAfterMs: 30000, sleepAfterMs: 90000, inboxCap: 16, outboxCap: 10, brightNormal: 160, brightDim: 24, fw: "0.9.1-sim", ...cfg };
+    this.cfg = { quietStartMin: 20 * 60 + 30, quietEndMin: 6 * 60 + 30, incomingTimeoutMs: 60000, retryMs: 10000, dimAfterMs: 30000, sleepAfterMs: 90000, inboxCap: 16, outboxCap: 10, brightNormal: 160, brightDim: 24, fw: "0.9.1-sim", calls: false, ...cfg };  // calls: AppConfig::calls, off on the devices
     this.rng = new Rng(seed);
     this.kb = new Keyboard();
     this.vm = {
@@ -1812,6 +1813,7 @@ class App {
       networks: [], scanning: false, wifiPage: 0, wifiSsid: "", join: "Joining", updateProgress: 0, toast: "", toastMs: 0,
       bond: { enabled: true, known: false, fuel: 0, pos: 0, trips: 0, gifts: 0, waiting: false, mode: "normal" },
       giftMs: 0, giftId: "", couponId: "", walletPage: 0,
+      usage: { loaded: false, failed: false, today: 0, free: 10000, reserve: 0, monthCents: 500, questions: 0, dailyLimit: 0, resetsAt: 0 },
       callId: "", floor: "None", callConnectedMs: 0, floorMs: 0, peerLevel: 0,
       asleep: false, volume: L.volumeDefault, wifiCurrent: "",
       homePage: L.pageRecord, homePageFrom: L.pageRecord, homePageDir: 1, homePageMs: 0, holdStartMs: 0,
@@ -1822,6 +1824,7 @@ class App {
     this.coupons = []; this.reveal = []; this.lastRing = 0;
   }
   onPeerLevel(l) { this.vm.peerLevel = l; }
+  onUsage(u) { this.vm.usage = { ...u, loaded: !u.failed }; }
   sendCall(action, id, reason) {
     const f = { v: 1, t: "call", id, action, from: this.cfg.role };
     if (reason) f.reason = reason;
@@ -1851,6 +1854,7 @@ class App {
       case "ring": {
         const busy = ["Calling", "Ringing", "InCall", "Recording", "Updating", "Boot", "PowerOff"].includes(s) || (s === "Ask" && v.askPhase !== "Idle");
         if (busy) return this.sendCall("decline", f.id, "busy");
+        if (!this.cfg.calls) return this.sendCall("decline", f.id, "off");  // calls are off on the devices
         if (v.quiet) return this.sendCall("decline", f.id, "sleep");
         v.callId = f.id; this.lastRing = 0; this.lastActivity = now; this.go("Ringing", now);
         return;
@@ -2027,14 +2031,22 @@ class App {
     switch (v.screen) {
       case "Home":
         if (b === "A") { if (!this.inbox.length) return this.toast("Aún no hay mensajes", now); v.inboxPage = 0; this.go("Inbox", now); }
-        else if (b === "B") this.startCall(now);
-        else {
+        else if (b === "B" && this.cfg.calls) this.startCall(now);
+        else if (b === "B") {  // the prizes from the rocket
+          if (!v.bond.enabled) return;
+          if (this.reveal.length) return this.showNextGift(now);
+          v.walletPage = 0; this.go("Wallet", now);
+        } else if (this.cfg.role === "papa") {  // Papá's C: how much of the free AI allowance is used
+          v.usage.loaded = false; v.usage.failed = false;
+          this.emit("FetchUsage"); this.go("Usage", now);
+        } else {
           if (!v.aiEnabled) return;
           if (v.quiet) return this.toast(`${v.aiName} está dormido`, now);
           if (!v.connected) return this.toast("Sin conexión", now);
           v.askPhase = "Idle"; v.askPhaseMs = now; this.go("Ask", now);
         }
         break;
+      case "Usage": if (b !== "B") return; this.go("Home", now); break;  // B is the only button here
       case "Recording": this.cancelRecording(now); break;
       case "Incoming": this.openItem(0, now); break;
       case "Inbox":
@@ -2480,7 +2492,7 @@ class PixelRenderer {
     this.background(app);
     const scene = { Home: this.home, Recording: this.recording, Incoming: this.incoming, Inbox: this.inboxScreen, Player: this.player, Ask: this.ask,
       WifiList: this.wifiList, WifiPass: this.wifiPass, WifiJoin: this.wifiJoin, Updating: this.updating,
-      Gift: this.gift, Wallet: this.walletScreen, CouponView: this.couponView,
+      Gift: this.gift, Wallet: this.walletScreen, CouponView: this.couponView, Usage: this.usageScreen,
       Calling: this.calling, Ringing: this.ringing, InCall: this.inCall, Boot: this.bootScene, PowerOff: this.powerOffScene }[v.screen];
     const overlay = scene.call(this, app) || (() => {});
     this.drawParticles();
@@ -2596,7 +2608,7 @@ class PixelRenderer {
     this.peekIcon((v.homePage + L.homePages - 1) % L.homePages, L.peekCx / 2 - nudge, L.homeBtnY / 2, v.pressedRow === PRESS.peekPrev);
     this.peekIcon((v.homePage + 1) % L.homePages, 160 - L.peekCx / 2 + nudge, L.homeBtnY / 2, v.pressedRow === PRESS.peekNext);
     if (v.bond.enabled) this.strip(app);
-    this.hints("BUZÓN", "LLAMAR", v.aiEnabled ? v.aiName.toUpperCase() : "", 0);
+    this.hints("BUZÓN", v.bond.enabled ? "PREMIOS" : "", app.cfg.role === "papa" ? "USO" : (v.aiEnabled ? v.aiName.toUpperCase() : ""), 0);
     if (app.unread() > 0) { const bx = 27 + this.textW("BUZÓN") / 2 + 6; this.circle(bx, 115, 4, "3"); this.text(String(Math.min(9, app.unread())), bx - 2, 112, "7"); }
     const off = this.pageOffset(v, L.pageWifi);
     if (off === null) return null;
@@ -2963,6 +2975,32 @@ class PixelRenderer {
     lines.forEach((ln, i) => this.hiText(ln, x + w / 2, top + i * 28, 22, ART.palette.b, "center", 700));
     this.hiText(c.tag === "abuela" ? "Con la abuela" : "Con Papá", x + w / 2, y + h - 18, 13, ART.palette.c, "center", 700);
     if (c.note && c.state === "wallet") this.hiText(`Papá: ${c.note}`, 160, Math.min(182, y + h + 2), 13, ART.palette.a, "center");
+  }
+
+  // Papá's C: mirrors Renderer::usageScreen and usagePanel.
+  usageScreen(app) {
+    const v = app.vm, u = v.usage;
+    this.text("USO DE LA IA HOY", 80, 14, "4", 1, "center");
+    if (!u.loaded) this.text(u.failed ? "NO SE PUDO LEER" : "CARGANDO...", 80, 56, u.failed ? "3" : "7", 1, "center");
+    this.hints("", "SALIR", "");
+    if (!u.loaded) return null;
+    return () => {
+      const c = this.ctx, x = 14, w = 292, grouped = (n) => Number(n).toLocaleString("es-CO");
+      c.fillStyle = ART.palette["1"]; c.beginPath(); c.roundRect(8, 46, 304, 154, 10); c.fill();
+      this.hiText(grouped(u.today), x + 6, 64, 24, ART.palette["7"], "left", 700);
+      this.hiText(`de ${grouped(u.free)} gratis`, x + 14 + this.hiWidth(grouped(u.today), 24), 66, 14, ART.palette.a);
+      const bx = x + 4, by = 80, bw = w - 8, bh = 14, f = u.free > 0 ? Math.min(1, u.today / u.free) : 0;
+      c.fillStyle = ART.palette.b; c.beginPath(); c.roundRect(bx, by, bw, bh, 5); c.fill();
+      if (f > 0) { c.fillStyle = ART.palette[f < 0.6 ? "5" : f < 0.86 ? "4" : "3"]; c.beginPath(); c.roundRect(bx, by, Math.max(8, bw * f), bh, 5); c.fill(); }
+      if (u.free > 0 && u.reserve > 0) { c.fillStyle = ART.palette["7"]; c.fillRect(bx + (bw * (u.free - u.reserve)) / u.free, by - 3, 2, bh + 6); }
+      this.hiText(`${Math.round(f * 100)}% de lo gratis de hoy`, x + 6, 106, 12, ART.palette["7"]);
+      this.hiText(`Chispa hoy: ${u.questions} de ${u.dailyLimit} preguntas`, x + 6, 126, 14, ART.palette["7"]);
+      this.hiText(`Este mes: US$${Math.floor(u.monthCents / 100)}.${String(u.monthCents % 100).padStart(2, "0")}`, x + 6, 146, 14, ART.palette[u.monthCents > 500 ? "4" : "5"]);
+      this.hiText(u.monthCents > 500 ? "(más de los 5 del plan)" : "(solo el plan)", x + 172, 147, 12, ART.palette.a);
+      const left = u.resetsAt > 0 && v.nowEpoch > 0 ? u.resetsAt - v.nowEpoch : -1;
+      if (left >= 0) this.hiText(`Se renueva en ${Math.floor(left / 3600)} h ${String(Math.floor(left / 60) % 60).padStart(2, "0")} min`, x + 6, 166, 12, ART.palette.a);
+      this.hiText("Chispa para antes de la línea blanca", x + 6, 184, 12, ART.palette.a);
+    };
   }
 
   calling(app) {
@@ -3520,6 +3558,12 @@ async function runEffects(dev) {
         setTimeout(() => app.onWifiJoin(e.a !== "Casa Abuela" || e.b === "latido123", nowMs()), 1500);
         break;
       case "SaveWifi": log("", `${roleName(role)} saved Wi-Fi “${e.a}”`, "note"); break;
+      case "FetchUsage":
+        if (!net.online[role]) { setTimeout(() => app.onUsage({ failed: true }), net.latency); break; }
+        log(`${roleName(role)} → GET /usage`, "", "to-relay");
+        relay.usage().then((u) => setTimeout(() => app.onUsage({ failed: false, today: u.today, free: u.free, reserve: u.reserve, monthCents: u.month_cents,
+          questions: u.questions, dailyLimit: u.daily_limit, resetsAt: u.resets_at }), net.latency)).catch(() => app.onUsage({ failed: true }));
+        break;
     }
   }
 }
@@ -3637,14 +3681,6 @@ const phoneUp = async () => {
 };
 phoneRec.addEventListener("pointerup", phoneUp);
 phoneRec.addEventListener("pointercancel", phoneUp);
-$("#phoneTts").addEventListener("click", async () => {
-  const text = $("#phoneText").value.trim();
-  if (!text) return;
-  // On the real phone the Worker turns this into speech; here a short placeholder clip carries the text.
-  const r = await worker.uploadVoice("phone", Math.random().toString(36).slice(2, 12), adpcmEncode(babble(Math.max(800, text.length * 60))), text);
-  $("#phoneMsg").textContent = r.pushed ? "Sent as voice." : "Sent. It will arrive when he's online.";
-  $("#phoneText").value = "";
-});
 $("#phoneHeart").addEventListener("click", async () => { const r = await relay.phoneSend({ heart: 1 }); $("#phoneMsg").textContent = r.error || "Heart sent."; });
 
 $("#themeBtn").addEventListener("click", () => {

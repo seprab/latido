@@ -124,25 +124,25 @@ ok((await relay.status()).hijo.queued === 1, "heart waits at the relay");
 online.hijo = true; await relay.connect("hijo"); apps.hijo.onConnection(true, now); await pump();
 ok(apps.hijo.inbox[0].kind === "heart", "heart arrives after reconnect");
 
-// ---- live call: Papá calls, son answers, they take turns talking
+// ---- B and C on the home screen, as on the devices (calls are off: AppConfig::calls)
+apps.hijo.go("Home", now);  // past the heart that just arrived
+apps.hijo.onButton("B", now); await pump();
+ok(apps.hijo.vm.screen === "Wallet", "B opens his prizes");
+apps.hijo.onButton("B", now); await pump();
+ok(apps.hijo.vm.screen === "Home", "B again goes back home");
 apps.papa.onButton("B", now); await pump();
-ok(apps.papa.vm.screen === "Calling" && apps.hijo.vm.screen === "Ringing", "B calls: Papá's screen says calling, his rings");
-apps.hijo.onTouch("Down", L.btnX, L.btnY, now); await pump();
-ok(apps.hijo.vm.screen === "InCall" && apps.papa.vm.screen === "InCall", "answering connects both");
-apps.papa.onTouch("Down", L.btnX, L.btnY, now); await pump();
-ok(apps.papa.vm.floor === "Mine" && apps.hijo.vm.floor === "Theirs", "Papá holds the floor");
-const st = newStream();
-for (let i = 0; i < 10; i++) await relay.receiveAudio("papa", adpcmEncodeChunk(st, Int16Array.from({ length: 640 }, (_, k) => Math.round(5000 * Math.sin((i * 640 + k) / 9)))));
-ok(heard.hijo.length === 10 && adpcmDecodeChunk(heard.hijo[0]).pcm.length === 640, "his device receives every 40 ms chunk");
-apps.hijo.onTouch("Down", L.btnX, L.btnY, now); await pump();
-ok(apps.hijo.vm.floor === "Theirs", "he can't talk over Papá");
-apps.papa.onTouch("Up", L.btnX, L.btnY, now); await pump();
-ok(apps.hijo.vm.floor === "None", "Papá lets go: floor is free");
-apps.hijo.onTouch("Down", L.btnX, L.btnY, now); await pump();
-ok(apps.hijo.vm.floor === "Mine" && apps.papa.vm.floor === "Theirs", "now he talks");
-apps.hijo.onTouch("Up", L.btnX, L.btnY, now);
-apps.papa.onButton("B", now); await pump();
-ok(apps.papa.vm.screen === "Home" && apps.hijo.vm.screen === "Home" && apps.hijo.vm.toast === "Llamada terminada", "hanging up ends it on both");
+ok(apps.papa.vm.screen === "Wallet" && apps.hijo.vm.screen === "Home", "B on Papá's device opens the prizes, no call");
+apps.papa.onButton("B", now);
+apps.papa.onButton("C", now);
+ok(apps.papa.vm.screen === "Usage" && !apps.papa.vm.usage.loaded, "Papá's C opens the AI usage screen");
+ok(apps.papa.popEffects().some((e) => e.type === "FetchUsage"), "and asks the relay for /usage");
+const u = await relay.usage();
+apps.papa.onUsage({ failed: false, today: u.today, free: u.free, reserve: u.reserve, monthCents: u.month_cents, questions: u.questions, dailyLimit: u.daily_limit, resetsAt: u.resets_at });
+ok(apps.papa.vm.usage.loaded && apps.papa.vm.usage.free > 0, "usage arrives");
+apps.papa.onButton("B", now);
+ok(apps.papa.vm.screen === "Home", "SALIR goes back home");
+apps.hijo.onFrame(JSON.stringify({ v: 1, t: "call", id: "c-test", action: "ring", from: "papa" }), now);
+ok(apps.hijo.vm.screen === "Home" && apps.hijo.popEffects().some((e) => e.type === "SendFrame" && e.frame.includes('"decline"') && e.frame.includes('"off"')), "a ring is declined: calls are off");
 
 // ---- rocket: a landing unlocks a coupon, he redeems it, Papá says not now, then yes
 await relay.store.put("bond", { ...(await relay.loadBond()), fuel: 100, pos: 99.5, at: Date.now() - 30 * 24 * 3600e3 });
@@ -203,6 +203,9 @@ app.vm.couponId = "c1"; app.go("CouponView", now); draw("coupon ready");
 app.coupon("c1").state = "pending"; draw("coupon pending");
 app.coupon("c1").state = "used"; draw("coupon used");
 app.coupons = []; app.go("Wallet", now); draw("empty wallet");
+app.go("Usage", now); app.vm.usage.loaded = false; draw("usage loading");
+app.vm.usage.failed = true; draw("usage failed");
+app.onUsage({ failed: false, today: 6400, free: 10000, reserve: 1500, monthCents: 512, questions: 7, dailyLimit: 20, resetsAt: app.vm.nowEpoch + 3600 }); draw("usage");
 app.go("Calling", now); draw("calling");
 app.go("Ringing", now); draw("ringing");
 app.vm.callConnectedMs = now - 75000;

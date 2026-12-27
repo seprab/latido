@@ -133,8 +133,9 @@ def main():
             sim = sim.replace(marker, code)
     out = ROOT / "simulator" / "dist" / "latido-simulator.html"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(sim, encoding="utf-8")
-    (ROOT / "docs" / "simulator.html").write_text(sim, encoding="utf-8")
+    out.write_text(sim.replace("<!--__BACK_LINK__-->\n", ""), encoding="utf-8")
+    back = '<a class="back" href="./">&larr; Latido project page</a>\n'
+    (ROOT / "docs" / "simulator.html").write_text(sim.replace("<!--__BACK_LINK__-->\n", back), encoding="utf-8")
     write_sprite_svgs(palette, sprites)
     print(f"built PixelArt.h ({len(sprites)} sprites, {len(font)} glyphs), phone_page.js, {out.name}, docs/ ({out.stat().st_size // 1024} KB)")
 

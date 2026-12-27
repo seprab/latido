@@ -102,6 +102,9 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
 .req strong { display: block; }
 .req .row input { padding: 6px 8px; }
 .theme { position: absolute; top: 18px; right: 24px; }
+.back { position: absolute; top: 18px; left: 24px; display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 12px; font-size: 14px; color: var(--ink); text-decoration: none; }
+.back:hover { border-color: var(--pink); }
+body:has(.back) header { padding-top: 64px; }
 .theme button { border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 14px; }
 @media (max-width: 960px) { .panels { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
@@ -115,10 +118,11 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
 </style>
 </head>
 <body>
+<!--__BACK_LINK__-->
 <div class="theme"><button id="themeBtn" type="button">Tema</button></div>
 <header>
   <h1>LATIDO<span>♥</span></h1>
-  <p>Hold the big button to record a voice note, press B to call the other device (then hold to talk, like a walkie-talkie), press C to ask Chispa. The rocket at the bottom flies faster the more you two talk, and each landing unlocks a gift coupon (at most one a week). Use fast-forward to watch it.</p>
+  <p>Hold the big button to record a voice note and let go to send it. A opens the inbox, B the prizes the rocket unlocked, and C asks Chispa on his device or shows the AI usage on Papá's. The rocket at the bottom flies when he sends messages, and each landing unlocks a gift coupon (at most one a week). Use fast-forward to watch it.</p>
 </header>
 
 <main>
@@ -165,9 +169,7 @@ input[type=range] { width: 100%; accent-color: var(--pink); }
     <h2>Your phone</h2>
     <p>The web app at <code>latido.ponderly.co/app</code>.</p>
     <div class="row"><button class="btn hold" id="phoneRec" type="button">Hold to record</button></div>
-    <label for="phoneText" class="note" style="display:block">Or type, and his device speaks it:</label>
-    <textarea id="phoneText" maxlength="400" placeholder="¡Hola campeón! ¿Cómo te fue hoy?"></textarea>
-    <div class="row"><button class="btn ghost" id="phoneTts" type="button">Send as voice</button><button class="btn ghost" id="phoneHeart" type="button">Send a heart</button></div>
+    <div class="row"><button class="btn ghost" id="phoneHeart" type="button">Send a heart</button></div>
     <div class="note" id="phoneMsg" aria-live="polite"></div>
     <h2 style="margin-top:16px">Rocket &amp; gifts</h2>
     <div class="note" id="bondStatus" aria-live="polite"></div>
