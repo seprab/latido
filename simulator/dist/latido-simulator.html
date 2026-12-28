@@ -784,9 +784,10 @@ const NEURONS = {
   chatWorkers: 20,       // llama 3.3 70b, when no Claude key is set
   askReserve: 1400,      // worst case for one question (a long answer), checked before starting
 };
-const BLOB_TTL_S = 48 * 3600;
+// A message is kept for as long as the other device hasn't received it, however long it
+// stays off. Once received, its voice file (and the phone Buzón entry) goes 3 days later.
+const BLOB_TTL_S = 72 * 3600;
 const PHONE_INBOX_CAP = 40;
-const PHONE_INBOX_MAX_S = 30 * 86400;  // the R2 lifecycle rule deletes voice/ after 30 days anyway  // voice files are deleted 48 h after the other side received them
 
 // Llama Guard on Workers AI may answer with an object or a plain "safe"/"unsafe" string.
 // Workers AI text models have answered in two shapes over time:
@@ -1082,8 +1083,9 @@ class RelayCore {
       const qkey = `q:${role}:${f.id}`;
       const queued = await this.store.get(qkey);
       await this.store.delete(qkey);
-      // Received: its voice file is deleted 48 h from now.
+      // Received: its voice file is deleted 3 days from now (BLOB_TTL_S). Until then it's kept.
       if (queued && queued.frame && queued.frame.blob) await this.store.put(`expire:${queued.frame.blob}`, this.nowSec() + BLOB_TTL_S);
+      if (queued && role === "papa") await this.markReceivedForPhone(f.id);
       if (f.state === "seen") return this.markSeen(role, f.id);
       const ack = { v: 1, t: "ack", id: f.id, state: f.state, from: role, to: peerOf(role) };
       await this.enqueue(peerOf(role), `ack.${f.id}.${f.state}`, ack);
@@ -1113,9 +1115,9 @@ class RelayCore {
   }
 
   // ---------------------------------------------------------------- Papá's phone Buzón
-  // His messages, newest first, so Papá can also listen from the phone app. Voice
-  // entries go when their audio is deleted (48 h after Papá's device received it);
-  // hearts and texts after 48 h.
+  // His messages, newest first, so Papá can also listen from the phone app. Nothing
+  // leaves while Papá's device hasn't received it. Voice entries go when their audio is
+  // deleted (3 days after Papá's device received it); hearts and texts 3 days after too.
   async logForPhone(f) {
     const box = (await this.store.get("pinbox")) || [];
     const e = { id: f.id, kind: f.kind, ts: f.ts, heard: false };
@@ -1140,11 +1142,23 @@ class RelayCore {
     return r;
   }
 
+  // Papá's device received message `id`: its Buzón entry's 3 days start now.
+  async markReceivedForPhone(id) {
+    const box = await this.store.get("pinbox");
+    const e = box && box.find((x) => x.id === id);
+    if (e && !e.rcv) { e.rcv = this.nowSec(); await this.store.put("pinbox", box); }
+  }
+
   async prunePhoneInbox(deletedBlobs) {
     const box = await this.store.get("pinbox");
     if (!box) return;
     const gone = new Set(deletedBlobs), now = this.nowSec();
-    const keep = box.filter((e) => (e.blob ? !gone.has(e.blob) && now - e.ts < PHONE_INBOX_MAX_S : now - e.ts < BLOB_TTL_S));
+    const keep = [];
+    for (const e of box) {
+      if (e.blob) { if (!gone.has(e.blob)) keep.push(e); continue; }
+      if (await this.store.get(`q:papa:${e.id}`)) { keep.push(e); continue; }  // not received yet
+      if (now - (e.rcv || e.ts) < BLOB_TTL_S) keep.push(e);
+    }
     if (keep.length !== box.length) await this.store.put("pinbox", keep);
   }
 
@@ -1292,7 +1306,7 @@ class RelayCore {
     };
   }
 
-  // Voice files whose 48 h are up. Called hourly by the Durable Object alarm, which deletes them.
+  // Voice files whose 3 days after being received are up. Called hourly by the Durable Object alarm, which deletes them.
   async expiredBlobs() {
     const now = this.nowSec();
     const due = [];

@@ -921,7 +921,7 @@ void test_papa_c_shows_usage() {
   TEST_ASSERT_TRUE(app.view().screen == Screen::Home);
 }
 
-void test_inbox_items_expire_48h_after_arrival() {
+void test_inbox_items_expire_3_days_after_arrival() {
   App app = makeApp(18);
   const int64_t t0 = 1790000000;
   app.tick(0, 12 * 60, -1, t0);
@@ -958,7 +958,7 @@ void test_unsynced_clock_is_ignored() {
   drain(app);
   app.tick(100, 12 * 60, -1, synced);                     // NTP arrives: the early note must stay
   TEST_ASSERT_EQUAL(1, static_cast<int>(app.inbox().size()));
-  app.tick(200, 12 * 60, -1, synced - 10 + kInboxKeepS);  // 48 h after the relay sent it
+  app.tick(200, 12 * 60, -1, synced - 10 + kInboxKeepS);  // 3 days after the relay sent it
   TEST_ASSERT_EQUAL(0, static_cast<int>(app.inbox().size()));
 }
 
@@ -1738,7 +1738,7 @@ int main(int, char**) {
   RUN_TEST(test_sleep_returns_to_the_record_page);
   RUN_TEST(test_without_calls_b_opens_prizes_and_rings_are_declined);
   RUN_TEST(test_papa_c_shows_usage);
-  RUN_TEST(test_inbox_items_expire_48h_after_arrival);
+  RUN_TEST(test_inbox_items_expire_3_days_after_arrival);
   RUN_TEST(test_unsynced_clock_is_ignored);
   RUN_TEST(test_clear_inbox_empties_and_persists);
   RUN_TEST(test_prize_preview_is_never_kept);

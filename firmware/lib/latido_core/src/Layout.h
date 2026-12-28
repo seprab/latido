@@ -76,7 +76,7 @@ static const unsigned kBootAnimMs = 2600;
 static const unsigned kPowerOffAnimMs = 2000;
 
 // Received messages are removed from the inbox this long after they arrived.
-static const int64_t kInboxKeepS = 48 * 3600;
+static const int64_t kInboxKeepS = 72 * 3600;  // 3 days, like the relay
 // Before NTP syncs, the clock reads around the year 2000; anything earlier than this is ignored.
 static const int64_t kEpochValid = 1700000000;  // Nov 2023
 

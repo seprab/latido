@@ -270,11 +270,21 @@ test("phone Buzón: his messages listed, listening there tells his device (the r
   assert.equal((await relay.bondStatus()).fuel, after, "the device hearing it later doesn't count either");
   assert.ok((await relay.phoneSeen("nope")).error);
 
-  // The audio goes 48 h after Papá's device received it; so does the entry. Hearts go after 48 h.
-  advance(49 * 3600e3);
+  // The audio goes 3 days after Papá's device received it; so does the entry.
+  advance(73 * 3600e3);
   assert.deepEqual(await relay.expiredBlobs(), ["v1"]);
   box = await relay.phoneInbox();
-  assert.deepEqual(box.map((e) => e.id), []);
+  assert.deepEqual(box.map((e) => e.id), ["h1"], "the heart stays: his device hasn't received it");
+  advance(60 * 86400e3);
+  await relay.expiredBlobs();
+  assert.deepEqual((await relay.phoneInbox()).map((e) => e.id), ["h1"], "still there weeks later");
+  await relay.receive("papa", JSON.stringify({ v: 1, t: "ack", id: "h1", state: "delivered", from: "papa", to: "hijo" }));
+  advance(71 * 3600e3);
+  await relay.expiredBlobs();
+  assert.deepEqual((await relay.phoneInbox()).map((e) => e.id), ["h1"]);
+  advance(3600e3);
+  await relay.expiredBlobs();
+  assert.deepEqual((await relay.phoneInbox()).map((e) => e.id), [], "gone 3 days after it was received");
 });
 
 test("Wi-Fi details pushed from the phone wait until the device is online", async () => {
@@ -526,7 +536,7 @@ test("follow-up questions get the earlier turns of the same conversation", async
   assert.deepEqual(seen, history);
 });
 
-test("voice files expire 48 h after the other device received them", async () => {
+test("voice files expire 3 days after the other device received them, never before", async () => {
   const { relay, plug, advance } = setup();
   await plug("papa");
   await plug("hijo");
@@ -535,11 +545,17 @@ test("voice files expire 48 h after the other device received them", async () =>
   assert.deepEqual(await relay.expiredBlobs(), []);
   await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "delivered" }));
   await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v1", state: "seen" }));  // doesn't restart the clock
-  advance(47 * 3600_000);
+  advance(71 * 3600_000);
   assert.deepEqual(await relay.expiredBlobs(), []);
   advance(3600_000);
   assert.deepEqual(await relay.expiredBlobs(), ["v1"]);       // v2 was never received: kept
   assert.deepEqual(await relay.expiredBlobs(), []);           // and only once
+  advance(90 * 86400_000);                                     // his device off for three months
+  assert.deepEqual(await relay.expiredBlobs(), []);
+  assert.equal((await relay.status()).hijo.queued, 1, "v2 is still waiting for him");
+  await relay.receive("hijo", JSON.stringify({ v: 1, t: "ack", id: "v2", state: "delivered" }));
+  advance(72 * 3600_000);
+  assert.deepEqual(await relay.expiredBlobs(), ["v2"]);
 });
 
 test("usage: counted per UTC day; questions stop before the free allowance", async () => {

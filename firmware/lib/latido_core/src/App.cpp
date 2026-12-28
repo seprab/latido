@@ -898,7 +898,7 @@ void App::handleCoupon(const Frame& f, uint32_t now) {
   }
 }
 
-// Messages leave the inbox 48 h after they arrived (the relay deletes the audio too).
+// Messages leave the inbox 3 days after they arrived (the relay deletes the audio then too).
 // Not while the inbox or player is open, so rows don't shift under a finger.
 void App::expireInbox() {
   if (vm_.nowEpoch <= 0 || inbox_.empty()) return;

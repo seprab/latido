@@ -399,7 +399,7 @@ footer a { color: var(--ink); }
         <div class="relay-head"><strong>CLOUDFLARE WORKER</strong><span class="live">relay running</span></div>
         <div class="svc">
           <div><b>Durable Object "Pair"</b><span>Message queue, presence, settings, the rocket and coupons, and an hourly alarm that cleans up.</span></div>
-          <div><b>R2 bucket</b><span>Voice notes (deleted 48 hours after delivery) and firmware images for over-the-air updates.</span></div>
+          <div><b>R2 bucket</b><span>Voice notes (kept until delivered, then deleted 3 days later) and firmware images for over-the-air updates.</span></div>
           <div><b>Workers AI</b><span>Whisper to hear, Llama 3.3 to answer, Llama Guard to check, Aura 2 to speak.</span></div>
         </div>
       </div>
@@ -415,7 +415,7 @@ footer a { color: var(--ink); }
     <div class="grid">
       <div class="card reveal" style="--c:var(--pink)"><div class="icon rec"><img class="pixelated" src="assets/sprites/mic.svg" alt=""></div><h3>Voice notes</h3><p>Push to talk, release to send. Up to 30 seconds, with live delivery status.</p></div>
       <div class="card reveal" style="--c:var(--pink)"><div class="icon"><img class="pixelated" src="assets/sprites/heart.svg" alt=""></div><h3>Hearts and texts</h3><p>A quick heart or a short text from either side, when there is nothing to say out loud.</p></div>
-      <div class="card reveal" style="--c:var(--ink)"><div class="icon"><img class="pixelated" src="assets/sprites/envelope.svg" alt=""></div><h3>Inbox</h3><p>The last 16 messages, kept for 48 hours, with unread dots.</p></div>
+      <div class="card reveal" style="--c:var(--ink)"><div class="icon"><img class="pixelated" src="assets/sprites/envelope.svg" alt=""></div><h3>Inbox</h3><p>The last 16 messages, kept for 3 days after they arrive, with unread dots.</p></div>
       <div class="card reveal" style="--c:var(--yellow)"><div class="icon"><img class="pixelated" src="assets/sprites/gift.svg" alt=""></div><h3>Prizes</h3><p>His wallet of gift coupons, unlocked by the rocket. Papá sees the same list.</p></div>
       <div class="card reveal" style="--c:var(--cyan)"><div class="icon"><img class="pixelated" src="assets/sprites/robot.svg" alt=""></div><h3>Chispa</h3><p>Hold C and ask anything. Chispa answers out loud, with the text in a bubble.</p></div>
       <div class="card reveal" style="--c:var(--purple)"><div class="icon"><img class="pixelated" src="assets/sprites/lock.svg" alt=""></div><h3>Bedtime</h3><p>From 20:30 to 06:30 his time: no sound, no vibration, just a badge.</p></div>

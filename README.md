@@ -35,7 +35,7 @@ The device UI is in Spanish. Code and comments are in English.
 - **Home screen.** A swipeable carousel: the main page with the big record button and the rocket, plus volume, Wi-Fi and power pages. Start-up and shutdown animations.
 - **Voice notes.** Hold the big button and talk (up to 30 s); release to send. Status under the button: *Enviando… → Enviado → Entregado → ¡Lo escuchó!*
 - **Receiving.** A "¡NUEVO MENSAJE!" banner with sparks, a heartbeat vibration and a chiptune jingle. Notes download in the background, so playback starts at once.
-- **A: inbox.** The last 16 messages, kept for 48 hours, with unread dots.
+- **A: inbox.** The last 16 messages, kept for 3 days after they arrive, with unread dots.
 - **B: prizes.** The son's coupon wallet. Papá's device shows the same coupons, read-only.
 - **C: Chispa** on the son's device: hold to ask a question out loud, and Chispa answers out loud with the text in a speech bubble. On Papá's device, C shows how much of the daily AI allowance is used.
 - **Bedtime** on the son's device (20:30–06:30 his time): no sound, no vibration, no takeover, just a badge. Chispa is asleep.
@@ -96,7 +96,7 @@ curl https://<your-domain>/         # -> "Latido relay is running."
 
 Tokens live only in Wrangler secrets, in the git-ignored `firmware/include/config.h`, and in the phone's browser storage. Never commit them.
 
-Voice notes are deleted from R2 48 hours after they're delivered, by the Durable Object's hourly alarm.
+Voice notes stay in R2 for as long as the other device hasn't received them, however long it stays off. Once delivered, they're deleted 3 days later by the Durable Object's hourly alarm.
 
 **Plan:** messaging fits the Workers Free plan, but `/ask` decodes audio and calls four models, which can go past the Free plan's CPU limit. If Chispa returns errors, switch to Workers Paid.
 
